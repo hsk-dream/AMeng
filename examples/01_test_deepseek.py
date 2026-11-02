@@ -19,12 +19,14 @@ def main() -> int:
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
     DEEPSEEK_API_BASE = os.getenv("DEEPSEEK_API_BASE", "").strip()
     DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "").strip()
+    # 通过环境配置选择 LangChain 使用的模型提供方。
+    MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "").strip()
 
     ## 3. 初始化模型
     # 当前只指定连接所需参数，其余选项使用 SDK 或服务端默认值。
     model = init_chat_model(
         model=DEEPSEEK_MODEL,
-        model_provider="deepseek",
+        model_provider=MODEL_PROVIDER,
         api_key=DEEPSEEK_API_KEY,
         base_url=DEEPSEEK_API_BASE,
     )

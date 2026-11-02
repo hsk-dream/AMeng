@@ -2,3 +2,25 @@
 .env
 .env.*
 !.env.example
+
+# VS Code 的本机路径和编辑器偏好仅保存在本地。
+.vscode/
+
+# 私人聊天记录保存在 data；旧数据库文件名在任何子目录中也不提交。
+data/
+
+# Python 运行
+__pycache__/
+
+# 项目内的本地虚拟环境不提交，Conda 项目环境仍在项目外管理。
+.venv/
+venv/
+
+# 根目录测试脚本仅在本地保留，不影响插件目录中的测试源码。
+/tests/
+
+# 测试产物和临时目录不提交，examples/ 中的参考源码仍保留。
+.coverage
+.coverage.*
+htmlcov/
+.tmp/
