@@ -1,0 +1,84 @@
+{
+  "name": "sqlite-msgpack-viewer",
+  "displayName": "SQLite MessagePack Viewer",
+  "description": "独立的 SQLite 列解码查看器，支持 MessagePack、LangGraph checkpoints 和正常关闭时的 WAL 清理。",
+  "version": "0.1.5",
+  "publisher": "ameng-local",
+  "license": "MIT",
+  "engines": { "vscode": "^1.110.0" },
+  "categories": ["Visualization", "Other"],
+  "main": "./dist/extension.cjs",
+  "extensionKind": ["workspace"],
+  "capabilities": { "virtualWorkspaces": false, "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "commands": [
+      { "command": "sqliteMsgpack.open", "title": "用 MessagePack 查看器打开数据库", "category": "SQLite MessagePack", "icon": "$(folder-opened)" },
+      { "command": "sqliteMsgpack.selectSettingsScope", "title": "选择设置范围", "category": "SQLite MessagePack" },
+      { "command": "sqliteMsgpack.setDefaultDbEditor", "title": "设为 .db 默认打开方式", "category": "SQLite MessagePack" },
+      { "command": "sqliteMsgpack.addColumnDecoder", "title": "添加解码规则", "category": "SQLite MessagePack", "icon": "$(add)" },
+      { "command": "sqliteMsgpack.editColumnDecoder", "title": "编辑解码规则", "category": "SQLite MessagePack", "icon": "$(edit)" },
+      { "command": "sqliteMsgpack.deleteColumnDecoder", "title": "删除解码规则", "category": "SQLite MessagePack", "icon": "$(trash)" },
+      { "command": "sqliteMsgpack.openSettings", "title": "打开插件设置", "category": "SQLite MessagePack", "icon": "$(gear)" }
+    ],
+    "viewsContainers": { "activitybar": [{ "id": "sqliteMsgpack", "title": "SQLite MessagePack", "icon": "media/sqlite-msgpack.svg" }] },
+    "views": { "sqliteMsgpack": [{ "id": "sqliteMsgpack.settings", "name": "设置与工具" }] },
+    "menus": {
+      "explorer/context": [{ "command": "sqliteMsgpack.open", "when": "config.sqliteMsgpack.showContextMenu && resourceScheme == file && resourceExtname =~ /\\.(db|sqlite|sqlite3)$/", "group": "navigation@20" }],
+      "view/title": [
+        { "command": "sqliteMsgpack.open", "when": "view == sqliteMsgpack.settings", "group": "navigation@1" },
+        { "command": "sqliteMsgpack.addColumnDecoder", "when": "view == sqliteMsgpack.settings", "group": "navigation@2" },
+        { "command": "sqliteMsgpack.openSettings", "when": "view == sqliteMsgpack.settings", "group": "navigation@3" },
+        { "command": "sqliteMsgpack.selectSettingsScope", "when": "view == sqliteMsgpack.settings", "group": "settings@1" }
+      ],
+      "view/item/context": [
+        { "command": "sqliteMsgpack.editColumnDecoder", "when": "view == sqliteMsgpack.settings && viewItem == sqliteMsgpack.columnDecoderRule", "group": "inline@1" },
+        { "command": "sqliteMsgpack.deleteColumnDecoder", "when": "view == sqliteMsgpack.settings && viewItem == sqliteMsgpack.columnDecoderRule", "group": "inline@2" }
+      ],
+      "commandPalette": [
+        { "command": "sqliteMsgpack.editColumnDecoder", "when": "false" },
+        { "command": "sqliteMsgpack.deleteColumnDecoder", "when": "false" }
+      ]
+    },
+    "customEditors": [{ "viewType": "sqliteMsgpack.viewer", "displayName": "SQLite MessagePack Viewer", "priority": "option", "selector": [{ "filenamePattern": "*.db" }, { "filenamePattern": "*.sqlite" }, { "filenamePattern": "*.sqlite3" }] }],
+    "configuration": {
+      "title": "SQLite MessagePack Viewer",
+      "properties": {
+        "sqliteMsgpack.showContextMenu": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "在数据库文件右键菜单中显示本插件的打开入口；可与双击默认打开同时启用。"
+        },
+        "sqliteMsgpack.columnDecoders": {
+          "type": "array",
+          "scope": "resource",
+          "description": "按数据库、表和列选择解码器；第一条匹配规则生效。none 保留原始显示，auto 按同行 type 列选择。",
+          "default": [
+            { "database": "ameng_checkpoints.db", "table": "checkpoints", "column": "checkpoint", "decoder": "langgraph" },
+            { "database": "ameng_checkpoints.db", "table": "checkpoints", "column": "metadata", "decoder": "json" },
+            { "database": "ameng_checkpoints.db", "table": "writes", "column": "value", "decoder": "auto", "typeColumn": "type" }
+          ],
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["database", "table", "column", "decoder"],
+            "properties": {
+              "database": { "type": "string", "description": "文件名或路径 glob，支持 * 和 **。" },
+              "table": { "type": "string" }, "column": { "type": "string" },
+              "decoder": { "type": "string", "enum": ["none", "msgpack", "langgraph", "json", "auto"] },
+              "typeColumn": { "type": "string", "default": "type" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --import tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "package": "node node_modules/@vscode/vsce/vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": { "@msgpack/msgpack": "3.1.3" },
+  "devDependencies": {
+    "@types/node": "26.6.5", "@types/vscode": "1.110.0", "@vscode/vsce": "4.0.0",
+    "esbuild": "0.28.2", "tsx": "4.23.15", "typescript": "6.0.3"
+  }
+}
