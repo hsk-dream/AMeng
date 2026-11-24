@@ -199,7 +199,7 @@ class ProactiveScheduler:
                 log_error(self._logger, f"第 {number} 轮发送结果未确认", exc)
                 return
 
-            self._logger.info("微信发出 | 主动联系 | 轮次=%d/7 | 内容=%r", number, text)
+            self._logger.info("微信发出 | 主动联系 | 轮次=%d/7\n%s", number, text)
             try:
                 await asyncio.to_thread(
                     self._ameng.remember_proactive_message,

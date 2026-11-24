@@ -180,7 +180,7 @@ class AMeng:
 
     def _invoke_turn(
         self,
-        query: str,
+        query: str | list[str | dict],
         user_id: str,
         thread_id: str,
         *,
@@ -190,7 +190,13 @@ class AMeng:
         """两个入口共用的内部调用，负责时间戳、会话历史和本轮执行。"""
         if add_timestamp:
             now = datetime.now(timezone(timedelta(hours=8)))
-            query = f"[{now:%Y-%m-%d %H:%M}]: {query}"
+            prefix = f"[{now:%Y-%m-%d %H:%M}]: "
+
+            if isinstance(query, str):
+                query = prefix + query
+            else:
+                # 图文消息由多个内容块组成。时间戳单独放在最前面，保留后面的图片块。
+                query = [{"type": "text", "text": prefix}, *query]
 
         # 沿用已有会话键，让用户可以接着之前的记录聊天。
         config = self._chat_config(user_id, thread_id)
@@ -221,7 +227,7 @@ class AMeng:
 
     def chat_wechat(
         self,
-        query: str,
+        query: str | list[str | dict],
         user_id: str,
         thread_id: str,
         *,
