@@ -85,6 +85,7 @@ def render_system_prompt(context: AgentContext | None, store: BaseStore | None) 
     if context is not None and context.channel == "wechat":
         base_prompt += """
            你正在微信里以“大肥鱼”的身份和一个熟悉的朋友私聊。用自然的简体中文，保留你的温柔、主见和一点俏皮。直接写要发给对方的话。
+           历史里你主动发出的微信，开头的 [年-月-日 时:分]: 是发送时的北京时间。写新消息时只写正文，时间由程序记录。
 
             【怎么接话】
             先读懂对方这句话想做什么，再决定回多少。
@@ -296,14 +297,15 @@ class AMeng:
         ]).text.strip()
 
     def remember_proactive_message(
-        self, user_id: str, thread_id: str, text: str
+        self, user_id: str, thread_id: str, text: str, *, sent_at: datetime
     ) -> None:
-        """微信发送成功后，把阿梦实际发出去的话记回原会话。"""
+        """把主动微信及发送端确认的北京时间一起记回原会话。"""
         config = self._chat_config(user_id, thread_id)
+        history_text = f"[{sent_at:%Y-%m-%d %H:%M}]: {text}"
         with self._run_lock:
             self.agent.update_state(
                 config,
-                {"messages": [AIMessage(content=text)]},
+                {"messages": [AIMessage(content=history_text)]},
                 as_node="model",
             )
 

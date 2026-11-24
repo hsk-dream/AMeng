@@ -199,11 +199,14 @@ class ProactiveScheduler:
                 log_error(self._logger, f"第 {number} 轮发送结果未确认", exc)
                 return
 
+            # 以微信发送成功返回的时刻为准，避免草稿生成或后续写库的耗时改变历史时间。
+            sent_at = datetime.now(BEIJING_TIME)
             self._logger.info("微信发出 | 主动联系 | 轮次=%d/7\n%s", number, text)
             try:
                 await asyncio.to_thread(
                     self._ameng.remember_proactive_message,
                     self._owner_memory_id, self._thread_id, text,
+                    sent_at=sent_at,
                 )
             except Exception as exc:
                 # 微信已发出，数据库错误只影响聊天记录。

@@ -52,23 +52,6 @@ web_search = TavilySearch(
     include_raw_content=False,
 )
 
-@tool(parse_docstring=True)
-def get_weather(city: str, if_forecast: bool=False) -> str:
-    """生成城市天气的演示数据。
-
-    Args:
-        city: 城市名称。
-        if_forecast: 是否包含未来三天的天气预报。
-
-    Returns:
-        str: 城市天气描述，按需包含天气预报。
-    """
-    res = f"当前城市{city}的天气是晴朗的。"
-    if if_forecast:
-        res += "未来三天的天气预报是：第一天晴，第二天多云，第三天小雨。"
-
-    return res
-
 
 # region 调用外部api,无法使用，要会员
 
