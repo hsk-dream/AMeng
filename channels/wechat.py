@@ -13,7 +13,7 @@ import time
 
 from wechatbot import IncomingMessage, NoContextError, WeChatBot
 
-from proactive_channels import ChannelRegistry, ChannelSender, ChannelUnavailable
+from proactive.registry import ChannelRegistry, ChannelSender, ChannelUnavailable
 
 
 

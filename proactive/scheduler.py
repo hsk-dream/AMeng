@@ -8,7 +8,7 @@ from logging import Logger
 
 from app_log import log_error
 from chat.runtime import BEIJING_TIME, ChatRuntime, ContactPlan
-from proactive_channels import (
+from proactive.registry import (
     CHANNEL_PRIORITY,
     ChannelRegistry,
     ChannelUnavailable,

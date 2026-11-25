@@ -5,7 +5,7 @@ import sys
 
 from app_log import configure_logging, log_error
 from chat.runtime import ChatRuntime
-from proactive_channels import ChannelRegistry, ChannelSender, ChannelUnavailable
+from proactive.registry import ChannelRegistry, ChannelSender, ChannelUnavailable
 
 async def run_cli(runtime: ChatRuntime, channels: ChannelRegistry) -> None:
     """在交互终端运行期间注册 CLI 发送器，入口结束时撤销注册。"""
