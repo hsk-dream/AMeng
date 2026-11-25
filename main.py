@@ -12,8 +12,8 @@ from langgraph.store.sqlite import SqliteStore
 from app_log import configure_logging, log_error
 from chat.agent import AMeng
 from chat.runtime import ChatRuntime
-from cli_chat import run_cli
-from wechat_chat import run_wechat
+from channels.cli import run_cli
+from channels.wechat import run_wechat
 
 from proactive import ProactiveScheduler
 from proactive_channels import ChannelRegistry
