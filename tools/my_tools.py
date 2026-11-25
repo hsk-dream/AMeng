@@ -23,7 +23,7 @@ load_dotenv(override=True)
 @tool
 def get_beijing_time() -> str:
     """查询此刻的北京时间（UTC+8），返回当前日期、星期和时分秒。"""
-    # 每次调用时读取系统时钟，并按北京时间表示。
+    # 每次调用都读取系统时钟，显式使用 UTC+8，避免受服务器本地时区影响。
     now = datetime.now(timezone(timedelta(hours=8)))
     weekday = "一二三四五六日"[now.weekday()]
     return f"北京时间 {now:%Y-%m-%d %H:%M:%S}，星期{weekday}"
@@ -60,6 +60,7 @@ YUANFENJU_URL = "https://api.yuanfenju.com/index.php/v1/Bazi/shengri"
 class BirthdayFortuneInput(BaseModel):
     """提供给大模型的工具参数，不包含 API 密钥。"""
 
+    # 参数结构先限制年月日的取值范围，具体日期组合由工具再做日历校验。
     year: int = Field(
         ge=1,
         le=9999,
@@ -94,7 +95,7 @@ def birthday_fortune(year: int, month: int, day: int) -> dict:
             "error": "出生日期不合法，请确认公历年月日。",
         }
 
-    # 使用更新后的环境变量名，密钥由程序读取。
+    # 密钥只由程序读取，避免进入模型可填写的工具参数。
     api_key = os.getenv("YUANFENJU_API_KEY", "").strip()
 
     if not api_key:
@@ -157,6 +158,7 @@ def birthday_fortune(year: int, month: int, day: int) -> dict:
             "error": "接口返回的内容不是有效 JSON。",
         }
 
+    # HTTP 请求成功后仍要检查业务状态，避免把接口拒绝当成测算成功。
     if not isinstance(result, dict) or "errcode" not in result:
         return {
             "success": False,
@@ -174,6 +176,7 @@ def birthday_fortune(year: int, month: int, day: int) -> dict:
             "error": message.replace(api_key, "[已隐藏]"),
         }
 
+    # 状态成功但没有结构化测算内容时，返回可供模型说明的错误。
     if not isinstance(result.get("data"), dict):
         return {
             "success": False,
@@ -201,9 +204,11 @@ def save_user_memory(
     同名字段会覆盖旧值；保存 preferences 时应提供完整的偏好描述。
     不保存推测、算命结果或搜索工具返回的信息。
     """
+    # 存储未接入时立即报错，避免返回已保存而实际没有写入。
     if runtime.store is None:
         raise RuntimeError("尚未配置长期记忆存储")
 
+    # 去掉首尾空白，防止空白输入覆盖已经保存的资料。
     value = value.strip()
     if not value:
         return "没有保存：内容不能为空。"
@@ -219,7 +224,9 @@ def save_user_memory(
 @tool
 def search_local_knowledge(question: str) -> str:
     """查询本地知识库中的生肖、五行和本命年习俗，返回相关原文、文件名和片段编号。"""
+    # 检索层负责整理来源和原文，工具把证据交给 Agent 生成这一轮回答。
     passages = search_question(question, top_k=3)
+    # 空集合返回空串，将它转换成模型可直接理解的提示。
     return passages or "本地知识库为空，暂无可引用的资料。"
 
 if __name__ == "__main__":

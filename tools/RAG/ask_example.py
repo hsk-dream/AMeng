@@ -7,10 +7,11 @@ from search import search_question_with_embeddings_model
 from embeddings_model import get_embeddings_model_default
 
 def ask(llm, embeddings_model, question: str, top_k: int = 3) -> None:
-    """终端显示的带编号原文，也是模型回答时收到的证据。"""
+    """检索最多 top_k 个片段，在终端打印带编号的原文和模型回答。"""
     evidence = search_question_with_embeddings_model(question, embeddings_model, top_k)
     print("\n检索到的原文\n")
     print(evidence or "索引中没有匹配片段。")
+    # 缺少可引用原文时直接说明资料不足，避免让模型在没有证据时回答。
     if not evidence:
         print("\n回答\n\n现有资料不足。")
         return
@@ -35,6 +36,7 @@ if __name__ == "__main__":
         api_key=os.getenv("DEEPSEEK_API_KEY"), 
         base_url=os.getenv("DEEPSEEK_API_BASE")
     )
+    # 使用建库时的默认模型，使问题和已入库片段的向量可以比较。
     embeddings_model = get_embeddings_model_default()
 
     ask(llm, embeddings_model, "给我讲解一下五行的原理")

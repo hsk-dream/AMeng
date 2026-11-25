@@ -5,23 +5,17 @@ import qrcode
 from wechatbot import IncomingMessage, WeChatBot
 
 from app_log import configure_logging, log_error
-from wechat_proactive import TEST_MODE, ProactiveScheduler
+from chat_runtime import ChatRuntime, TEST_MODE
+from wechat_proactive import ProactiveScheduler
 import base64
 from io import BytesIO
 
 from PIL import Image
 
-PRIVATE_CHAT_THREAD = "private_chat"
-
 
 def show_login_code(url: str) -> None:
-    # 在本机显示微信登录二维码。
+    """将 SDK 提供的登录链接生成为二维码，并在本机打开供用户扫码。"""
     qrcode.make(url).show()
-
-
-def wechat_memory_id(user_id: str) -> str:
-    """将微信原始 ID 转为阿梦已有记忆所使用的用户 ID。"""
-    return f"wechat:{user_id.encode('utf-8').hex()}"
 
 
 async def image_message(
@@ -30,14 +24,14 @@ async def image_message(
     caption: str,
     logger: Logger,
 ) -> list[str | dict]:
-    """把一条微信里的配文和图片组装成模型能直接读取的消息。"""
+    """按发送顺序组装微信配文和图片，单张读取失败时保留其他内容。"""
     parts: list[str | dict] = [
         {"type": "text", "text": f"[用户发来 {len(msg.images)} 张图片]\n{caption}".rstrip()}
     ]
 
     for number, img in enumerate(msg.images, start=1):
         try:
-            # 逐张取图，保留发送顺序。有原图时优先用原图，只有缩略图时用缩略图。
+            # 原图信息更完整，只有缺少原图引用时才使用缩略图。
             if img.media:
                 data = await bot.download_raw(img.media, img.aes_key)
             elif img.thumb_media:
@@ -61,6 +55,7 @@ async def image_message(
             continue
 
         parts.append({"type": "text", "text": f"\n[第 {number} 张图片]"})
+        # 将图片字节内嵌为数据 URL，使模型能读取内容而无需访问微信媒体地址。
         parts.append({
             "type": "image_url",
             "image_url": {"url": f"data:{mime};base64,{encoded}"},
@@ -69,105 +64,172 @@ async def image_message(
     return parts
 
 async def reply_to_message(
-    msg: IncomingMessage, bot: WeChatBot, ameng, turn_lock: asyncio.Lock, logger: Logger
+    msg: IncomingMessage,
+    bot: WeChatBot,
+    runtime: ChatRuntime,
+    logger: Logger,
 ) -> None:
-    """记录来信，并在同一个轮次内生成和发送所有回复气泡。"""
+    """把微信来信放进共享会话，回复仍投递到原微信消息。"""
+
     if msg.images:
-        # SDK 的 msg.text 可能混有图片链接或 [image]，从原始消息中单独取出用户配文。
+        # 从原始消息提取用户配文，避开 SDK 的文本表示里可能混入的图片链接或占位符。
         raw_text = "\n".join(
             item["text_item"]["text"]
             for item in msg.raw.get("item_list", [])
             if (item.get("text_item") or {}).get("text")
         )
-        logger.info("微信收到 | 类型=图片 | 图片数=%d\n%s", len(msg.images), raw_text)
     else:
         raw_text = msg.text or ""
-        logger.info("微信收到 | 类型=%s\n%s", msg.type, raw_text)
 
     text = raw_text.strip()
     if not text and not msg.images:
         return
 
-    async with turn_lock:
-        # 纯图片也进入正常回复流程，继续沿用原有的静默判断和分气泡发送。
-        query = await image_message(msg, bot, text, logger) if msg.images else text
-        result = await asyncio.to_thread(
-            ameng.chat_wechat, query, wechat_memory_id(msg.user_id), PRIVATE_CHAT_THREAD
-        )
-        
-        # 静默时列表为空；普通回复的第一个气泡立即发送。
-        for index, part in enumerate(result.parts):
-            if index:
-                await asyncio.sleep(0.8)
-            await bot.reply(msg, part)
-            logger.info(
-                "微信发出 | 普通回复 | 气泡=%d/%d\n%s",
-                index + 1, len(result.parts), part,
+    logger.info("微信收到 | 图片数=%d\n%s", len(msg.images), text)
+
+    # 一收到有效来信便作废旧计划，避免等待锁或下载图片时发出过时草稿。
+    plan = runtime.begin_turn()
+
+    try:
+        # 模型调用和全部气泡发送属于同一轮，避免其他渠道或主动微信插入中间。
+        async with runtime.turn_lock:
+            # 排队期间可能已经开始关停，拿到锁后再确认是否允许开启新一轮。
+            if runtime.stop_event.is_set():
+                return
+
+            query = (
+                await image_message(msg, bot, text, logger)
+                if msg.images
+                else text
             )
 
+            # 模型调用是同步的，交给线程执行以便事件循环继续处理其他渠道和停止信号。
+            result = await asyncio.to_thread(
+                runtime.ameng.chat,
+                query,
+                runtime.user_id,
+                runtime.thread_id,
+                channel="wechat",
+                reply_policy="conversation",
+            )
 
-async def run_wechat(ameng) -> None:
+            for index, part in enumerate(result.parts):
+                if index:
+                    await asyncio.sleep(0.8)
+
+                await bot.reply(msg, part)
+                logger.info(
+                    "微信发出 | 气泡=%d/%d\n%s",
+                    index + 1,
+                    len(result.parts),
+                    part,
+                )
+    finally:
+        # 计划从来信时起算，即使本轮静默或失败也到这里；共享状态只启用最新计划。
+        if runtime.mark_ready(plan):
+                logger.info("每小时主动联系计划已启用 | %s", plan.next_check_info())
+
+
+async def run_wechat(runtime: ChatRuntime) -> None:
+    """管理微信登录、收信和调度；退出时等待已开始的工作完成。"""
+
     logger = configure_logging("wechat")
-    logger.info("微信入口启动 | 模式=%s", "每分钟测试" if TEST_MODE else "正式")
+    logger.info(
+        "微信入口启动 | 模式=%s",
+        "每分钟测试" if TEST_MODE else "正式",
+    )
 
-    # SDK 捕获到收信或消息回调异常时，也写入微信日志。
     bot = WeChatBot(
         on_qr_url=show_login_code,
-        on_error=lambda exc: log_error(logger, "微信 SDK 或消息回调异常", exc),
+        # SDK 自行捕获的轮询或回调异常也写入本渠道的日志，便于定位后台故障。
+        on_error=lambda exc: log_error(
+            logger,
+            "微信 SDK 或回调异常",
+            exc,
+        ),
     )
+
+    closing = False
+    proactive = None
+    workers = []
+
+    stop_waiter = asyncio.create_task(runtime.stop_event.wait())
+    login_task = asyncio.create_task(bot.login())
+
     try:
-        owner = (await bot.login()).user_id
-    except Exception as exc:
-        log_error(logger, "微信登录失败", exc)
-        raise
+        # 等待扫码期间命令行独立工作，退出也不必等待扫码结束。
+        await asyncio.wait(
+            {login_task, stop_waiter},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
 
-    logger.info("微信登录成功")
-
-    # 两条收发路径共用一把锁，主动消息使用与本人私聊相同的记忆标识。
-    turn_lock = asyncio.Lock()
-    proactive = ProactiveScheduler(
-        bot=bot,
-        ameng=ameng,
-        owner=owner,
-        owner_memory_id=wechat_memory_id(owner),
-        thread_id=PRIVATE_CHAT_THREAD,
-        turn_lock=turn_lock,
-        logger=logger,
-    )
-
-    @bot.on_message
-    async def on_message(msg: IncomingMessage) -> None:
-        if msg.user_id != owner:
-            await reply_to_message(msg, bot, ameng, turn_lock, logger)
+        if runtime.stop_event.is_set():
             return
 
-        # 本人来信先作废旧计划，再等待模型和微信回复。
-        plan = proactive.begin(msg.timestamp.timestamp())
-        try:
-            await reply_to_message(msg, bot, ameng, turn_lock, logger)
-        finally:
-            # 计时起点是来信时间。即使本轮静默或回复失败，也要启用最新计划。
-            proactive.mark_ready(plan)
+        owner = login_task.result().user_id
+        logger.info("微信登录成功")
 
-    worker = asyncio.create_task(proactive.run())
-    try:
-        await bot.start()
+        proactive = ProactiveScheduler(
+            bot=bot,
+            owner=owner,
+            runtime=runtime,
+            logger=logger,
+        )
+
+        @bot.on_message
+        async def on_message(msg: IncomingMessage) -> None:
+            """只接收登录本人的来信，更新主动发送许可后将消息交给共享会话。"""
+            # 用平台 ID 校验发件人，避免把单用户的共享会话暴露给其他微信用户。
+            if closing or runtime.stop_event.is_set() or msg.user_id != owner:
+                return
+
+            # 登录不代表可以主动发信，SDK 还需要本人来信所携带的发送上下文。
+            if msg.raw.get("context_token"):
+                proactive.mark_context_ready()
+
+            await reply_to_message(msg, bot, runtime, logger)
+
+        async def listen() -> None:
+            """在微信入口尚未关闭时启动 SDK 的消息监听。"""
+            # 避免退出请求先到，而尚未启动的 SDK 随后重置停止标记。
+            if not closing and not runtime.stop_event.is_set():
+                await bot.start()
+
+        workers = [
+            asyncio.create_task(listen()),
+            asyncio.create_task(proactive.run()),
+        ]
+
+        # 任一微信后台任务退出或应用请求关停，都由下面的收尾统一处理。
+        await asyncio.wait(
+            {*workers, stop_waiter},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
     finally:
-        # 允许已经开始的发送或记忆写入结束，再关闭数据库连接。
-        proactive.stop()
-        await worker
+        # 先阻止新回调和新调度，再给已经开始的回合留出收尾时间。
+        closing = True
+        bot.stop()
 
+        if proactive is not None:
+            proactive.stop()
 
-if __name__ == "__main__":
-    from AMeng import AMeng, CHECKPOINT_DB_PATH, MEMORY_DB_PATH
-    from langgraph.checkpoint.sqlite import SqliteSaver
-    from langgraph.store.sqlite import SqliteStore
+        # 登录和停止信号等待不涉及已接收的回合，可以取消而不影响聊天写回。
+        if not login_task.done():
+            login_task.cancel()
 
-    # 在整个微信监听期间保持数据库连接打开。
-    with (
-        SqliteSaver.from_conn_string(str(CHECKPOINT_DB_PATH)) as checkpointer,
-        SqliteStore.from_conn_string(str(MEMORY_DB_PATH)) as store,
-    ):
-        store.setup()
-        ameng = AMeng(checkpointer=checkpointer, store=store)
-        asyncio.run(run_wechat(ameng))
+        stop_waiter.cancel()
+        await asyncio.gather(
+            login_task,
+            stop_waiter,
+            return_exceptions=True,
+        )
+
+        # 不取消正在执行模型或写库的任务，数据库由 main 最后关闭。
+        results = await asyncio.gather(
+            *workers,
+            return_exceptions=True,
+        )
+
+        for result in results:
+            if isinstance(result, Exception):
+                log_error(logger, "微信后台任务退出", result)

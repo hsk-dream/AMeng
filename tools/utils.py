@@ -6,6 +6,9 @@ from rich import print as rprint
 
 
 def test_tool(target_tool: BaseTool) -> None:
-    """生成并打印工具的 OpenAI 格式描述。"""
+    """打印工具名称、描述和参数结构，便于查看模型接收的定义。
+
+    只转换并展示 OpenAI 格式的工具定义，工具本身不会执行。
+    """
     schema = convert_to_openai_tool(target_tool)
     rprint(schema)
