@@ -5,9 +5,41 @@ import sys
 
 from app_log import configure_logging, log_error
 from chat_runtime import ChatRuntime
+from proactive_channels import ChannelRegistry, ChannelSender, ChannelUnavailable
 
+async def run_cli(runtime: ChatRuntime, channels: ChannelRegistry) -> None:
+    """在交互终端运行期间注册 CLI 发送器，入口结束时撤销注册。"""
 
-async def run_cli(runtime: ChatRuntime) -> None:
+    def can_send() -> bool:
+        """终端仍在运行，且标准输入和输出都连接交互终端时才允许投递。"""
+        return (
+            not runtime.stop_event.is_set()
+            and sys.stdin is not None
+            and not sys.stdin.closed
+            and sys.stdin.isatty()
+            and sys.stdout is not None
+            and not sys.stdout.closed
+            and sys.stdout.isatty()
+            and sys.stdout.writable()
+        )
+
+    async def send(text: str) -> None:
+        """将主动消息输出到本地终端，刷新成功后才返回给调度器。"""
+        if not can_send():
+            raise ChannelUnavailable("CLI 终端不可用")
+
+        # 用户可能正在 input() 中编辑文字，先换行显示主动消息。
+        # 原生 input() 不提供重新绘制未提交文字的接口。
+        print(f"\n阿梦：{text}", flush=True)
+
+    sender = ChannelSender(can_send=can_send, send=send)
+    channels.register("cli", sender)
+    try:
+        await _run_cli_loop(runtime)
+    finally:
+        channels.unregister("cli", sender)
+
+async def _run_cli_loop(runtime: ChatRuntime) -> None:
     """循环接收终端输入，在共享会话中直答；退出命令会通知所有通道停止。"""
     if not sys.stdin.isatty():
         # 交互终端负责回显和行内编辑，用户可以移动光标修改尚未提交的内容。

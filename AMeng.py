@@ -27,12 +27,11 @@ from tools.my_tools import (
 
 @dataclass
 class AgentContext:
-    """用户身份决定记忆归属；通道和策略说明本轮的交互方式。"""
+    """用户身份决定记忆归属；普通来信携带来源，通用主动草稿没有来源通道。"""
 
     user_id: str
-    channel: str
+    channel: str | None = None
     reply_policy: Literal["direct", "conversation"] = "conversation"
-
 
 @dataclass
 class ChatResult:
@@ -54,6 +53,7 @@ SYSTEM_PROMPT_TEMPLATE = PromptTemplate.from_template(
     "[cli] 表示命令行，[wechat] 表示微信，[qq] 表示 QQ。"
     "其他方括号通道名也表示对应入口。\n"
     "不同通道属于同一位用户，共享同一段聊天历史。切换通道不表示更换用户。\n"
+    "历史中，用户消息的通道标签表示来信来源；阿梦主动消息的通道标签表示实际投递位置。\n"
     "用户消息的时间是程序处理来信时的北京时间；"
     "主动消息的时间是确认发送的北京时间。\n"
     "理解“今天、昨天、明天”时，以对应消息的时间为准。\n"
@@ -260,10 +260,10 @@ class AMeng:
         user_id: str,
         thread_id: str,
     ) -> str:
-        """用共享历史和用户资料生成微信草稿。没有可用对话时返回空字符串。"""
+        """根据共享历史和用户资料生成一条主动消息，实际投递通道由调度器选择。"""
 
         config = self._chat_config(user_id, thread_id)
-        context = AgentContext(user_id=user_id, channel="wechat")
+        context = AgentContext(user_id=user_id)
 
         # 在锁内读取对话和用户资料的快照，释放锁后再向模型请求草稿。
         with self._run_lock:
@@ -277,7 +277,8 @@ class AMeng:
         now = datetime.now(timezone(timedelta(hours=8)))
         system_prompt += (
             f"\n\n当前北京时间：{now:%Y-%m-%d %H:%M}。"
-            "\n本次主动消息的目标通道是 [wechat]，只输出一个微信气泡的正文。"
+            "\n本次是你主动联系对方。只写一条可以直接发送的简短正文。"
+            "正文可能显示在微信、QQ 或命令行，不要写通道名、时间前缀或平台专属操作。"
             "\n把它当作一次新的开场，各通道历史用来了解用户近况和彼此熟悉的语气。"
             "\n如果对方请你晚点问一句，或他在意的事到了可能有结果的时候，可以自然接着聊。"
             "如果上次只是闲聊、事情已说完或对方已经收尾，就让那个话题停在那里。"
@@ -300,21 +301,20 @@ class AMeng:
         thread_id: str,
         text: str,
         *,
+        channel: str,
         sent_at: datetime,
     ) -> None:
-        """发送确认后，将确认时间、微信来源和正文写回共享会话。"""
-
+        """主动发送确认后，把实际通道、确认时间和正文写入共享会话。"""
         config = self._chat_config(user_id, thread_id)
-        history_text = f"[{sent_at:%Y-%m-%d %H:%M}][wechat]: {text}"
+        history_text = f"[{sent_at:%Y-%m-%d %H:%M}][{channel}]: {text}"
 
-        # 以模型节点名追加助手消息，让各通道在后续对话中读到这条主动消息。
+        # 与正常聊天共用检查点和线程锁，下一轮从任何入口都能看到此消息。
         with self._run_lock:
             self.agent.update_state(
                 config,
                 {"messages": [AIMessage(content=history_text)]},
                 as_node="model",
             )
-
     def background_voice_synthesis(self, text: str, uid: str):
         """为没有运行中事件循环的同步调用方执行一次语音占位协程。"""
         asyncio.run(self.get_voice(text, uid))

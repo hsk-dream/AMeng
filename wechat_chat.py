@@ -2,15 +2,19 @@ import asyncio
 from logging import Logger
 
 import qrcode
-from wechatbot import IncomingMessage, WeChatBot
 
 from app_log import configure_logging, log_error
-from chat_runtime import ChatRuntime, TEST_MODE
-from wechat_proactive import ProactiveScheduler
+from chat_runtime import ChatRuntime
 import base64
 from io import BytesIO
 
 from PIL import Image
+import time
+
+from wechatbot import IncomingMessage, NoContextError, WeChatBot
+
+from proactive_channels import ChannelRegistry, ChannelSender, ChannelUnavailable
+
 
 
 def show_login_code(url: str) -> None:
@@ -129,107 +133,123 @@ async def reply_to_message(
         if runtime.mark_ready(plan):
                 logger.info("每小时主动联系计划已启用 | %s", plan.next_check_info())
 
-
-async def run_wechat(runtime: ChatRuntime) -> None:
-    """管理微信登录、收信和调度；退出时等待已开始的工作完成。"""
-
+async def run_wechat(runtime: ChatRuntime, channels: ChannelRegistry) -> None:
+    """管理微信登录和收信，并在当前微信会话可用时提供主动发送能力。"""
     logger = configure_logging("wechat")
-    logger.info(
-        "微信入口启动 | 模式=%s",
-        "每分钟测试" if TEST_MODE else "正式",
-    )
 
     bot = WeChatBot(
         on_qr_url=show_login_code,
-        # SDK 自行捕获的轮询或回调异常也写入本渠道的日志，便于定位后台故障。
-        on_error=lambda exc: log_error(
-            logger,
-            "微信 SDK 或回调异常",
-            exc,
-        ),
+        on_error=lambda exc: log_error(logger, "微信 SDK 或回调异常", exc),
     )
 
     closing = False
-    proactive = None
-    workers = []
+    owner = ""
+    last_context_at: float | None = None
+    context_credentials = None
+    listen_task: asyncio.Task | None = None
 
+    # 微信独立退出时，等待已经开始的主动发送返回，再停止 SDK。
+    # 这把锁只保护微信发送器的生命周期，不替代 runtime.turn_lock。
+    send_lock = asyncio.Lock()
+
+    def can_send() -> bool:
+        """判断当前微信登录、目标身份和最近有效来信是否允许尝试主动发送。"""
+        creds = bot.get_credentials()
+        return (
+            not closing
+            and not runtime.stop_event.is_set()
+            and listen_task is not None
+            and not listen_task.done()
+            and creds is not None
+            and creds is context_credentials
+            and creds.user_id == owner
+            and last_context_at is not None
+            and 0 <= time.time() - last_context_at < 24 * 3600
+        )
+
+    async def send(text: str) -> None:
+        """只向已确认的本人发送；确定没有上下文时允许调度器换通道。"""
+        nonlocal last_context_at, context_credentials
+
+        async with send_lock:
+            if not can_send():
+                raise ChannelUnavailable("微信当前不可主动发送")
+
+            try:
+                await bot.send(owner, text)
+            except NoContextError as exc:
+                # SDK 在没有上下文时会在发出网络请求前报错，可以安全回退。
+                last_context_at = None
+                context_credentials = None
+                raise ChannelUnavailable("微信缺少发送上下文") from exc
+
+            # 其他异常交给调度器按“结果未知”处理，尤其不能在超时后重复投递。
+
+    sender = ChannelSender(can_send=can_send, send=send)
     stop_waiter = asyncio.create_task(runtime.stop_event.wait())
     login_task = asyncio.create_task(bot.login())
 
     try:
-        # 等待扫码期间命令行独立工作，退出也不必等待扫码结束。
         await asyncio.wait(
             {login_task, stop_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
-
         if runtime.stop_event.is_set():
             return
 
         owner = login_task.result().user_id
         logger.info("微信登录成功")
 
-        proactive = ProactiveScheduler(
-            bot=bot,
-            owner=owner,
-            runtime=runtime,
-            logger=logger,
-        )
-
         @bot.on_message
         async def on_message(msg: IncomingMessage) -> None:
-            """只接收登录本人的来信，更新主动发送许可后将消息交给共享会话。"""
-            # 用平台 ID 校验发件人，避免把单用户的共享会话暴露给其他微信用户。
-            if closing or runtime.stop_event.is_set() or msg.user_id != owner:
+            """仅接收本人的来信；用微信入站时间更新本通道的主动发送窗口。"""
+            nonlocal last_context_at, context_credentials
+
+            creds = bot.get_credentials()
+            if (
+                closing
+                or runtime.stop_event.is_set()
+                or creds is None
+                or creds.user_id != owner
+                or msg.user_id != owner
+            ):
                 return
 
-            # 登录不代表可以主动发信，SDK 还需要本人来信所携带的发送上下文。
             if msg.raw.get("context_token"):
-                proactive.mark_context_ready()
+                # 使用消息自带时间，避免重连后取到积压消息时错误地续满 24 小时。
+                # 记录凭据对象，SDK 自动重登换了凭据后，需要新来信重新启用。
+                last_context_at = msg.timestamp.timestamp()
+                context_credentials = creds
 
             await reply_to_message(msg, bot, runtime, logger)
 
         async def listen() -> None:
-            """在微信入口尚未关闭时启动 SDK 的消息监听。"""
-            # 避免退出请求先到，而尚未启动的 SDK 随后重置停止标记。
+            """启动收信前再次检查关闭状态，避免退出期间重启 SDK。"""
             if not closing and not runtime.stop_event.is_set():
                 await bot.start()
 
-        workers = [
-            asyncio.create_task(listen()),
-            asyncio.create_task(proactive.run()),
-        ]
+        listen_task = asyncio.create_task(listen())
+        channels.register("wechat", sender)
 
-        # 任一微信后台任务退出或应用请求关停，都由下面的收尾统一处理。
+        # 微信监听自己结束时，只关闭微信入口，全局主动调度由 main 管理。
         await asyncio.wait(
-            {*workers, stop_waiter},
+            {listen_task, stop_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
+
     finally:
-        # 先阻止新回调和新调度，再给已经开始的回合留出收尾时间。
         closing = True
-        bot.stop()
+        channels.unregister("wechat", sender)
 
-        if proactive is not None:
-            proactive.stop()
+        # 注销后不会再接到新的主动发送；已经进入 SDK 的发送允许正常收尾。
+        async with send_lock:
+            bot.stop()
 
-        # 登录和停止信号等待不涉及已接收的回合，可以取消而不影响聊天写回。
         if not login_task.done():
             login_task.cancel()
-
         stop_waiter.cancel()
-        await asyncio.gather(
-            login_task,
-            stop_waiter,
-            return_exceptions=True,
-        )
+        await asyncio.gather(login_task, stop_waiter, return_exceptions=True)
 
-        # 不取消正在执行模型或写库的任务，数据库由 main 最后关闭。
-        results = await asyncio.gather(
-            *workers,
-            return_exceptions=True,
-        )
-
-        for result in results:
-            if isinstance(result, Exception):
-                log_error(logger, "微信后台任务退出", result)
+        if listen_task is not None:
+            # 将监听异常交给 main 的微信入口包装函数记录。
+            await listen_task

@@ -15,51 +15,64 @@ from chat_runtime import ChatRuntime
 from cli_chat import run_cli
 from wechat_chat import run_wechat
 
+from proactive import ProactiveScheduler
+from proactive_channels import ChannelRegistry
 
-async def run_wechat_channel(runtime: ChatRuntime) -> None:
-    """运行微信入口并记录普通异常，使微信故障不会结束命令行会话。"""
-    # 通道内部负责回收登录、监听和主动联系任务；这里负责隔离入口异常。
+
+async def run_wechat_channel(
+    runtime: ChatRuntime,
+    channels: ChannelRegistry,
+) -> None:
+    """隔离微信入口故障，微信退出后，CLI 和全局主动调度继续运行。"""
     try:
-        await run_wechat(runtime)
+        await run_wechat(runtime, channels)
     except Exception as exc:
-        log_error(
-            configure_logging("wechat"),
-            "微信入口异常退出",
-            exc,
-        )
+        log_error(configure_logging("wechat"), "微信入口异常退出", exc)
 
-
-async def run_channels(ameng: AMeng, user_id: str) -> None:
-    """创建共享会话并启动两个入口，在退出时等待微信完成收尾。"""
-    # 两个入口共享用户、会话、收发锁和停止事件，通道名称不参与身份隔离。
-    runtime = ChatRuntime(
-        ameng,
-        user_id,
-        thread_id="private_chat",
+async def run_proactive(
+    runtime: ChatRuntime,
+    channels: ChannelRegistry,
+) -> None:
+    """运行唯一的主动调度器，后台异常及时记录到主动联系日志。"""
+    logger = configure_logging("proactive")
+    scheduler = ProactiveScheduler(
+        runtime=runtime,
+        channels=channels,
+        logger=logger,
     )
+
+    try:
+        await scheduler.run()
+    except Exception as exc:
+        log_error(logger, "主动调度异常退出", exc)
+
+        
+async def run_channels(ameng: AMeng, user_id: str) -> None:
+    """创建共享会话，同时运行微信、CLI 和唯一的主动联系调度器。"""
+    runtime = ChatRuntime(ameng, user_id, thread_id="private_chat")
+    channels = ChannelRegistry()
     loop = asyncio.get_running_loop()
 
     def request_stop(signum, frame):
-        """将系统中断转换为事件循环中的停止通知，不直接取消业务任务。"""
-        # Ctrl+C 只请求退出，让已开始的模型调用、发送和写回自然结束。
+        """让 Ctrl+C 通知事件循环退出，已开始的发送和历史写回继续收尾。"""
         loop.call_soon_threadsafe(runtime.stop_event.set)
 
-    # 暂时替换当前 SIGINT 处理器，退出本轮运行后恢复原来的处理方式。
     previous_sigint = signal.signal(signal.SIGINT, request_stop)
-    wechat_task = asyncio.create_task(run_wechat_channel(runtime))
+
+    # 调度器和微信是两个独立任务。微信未登录或单独退出，调度器都能运行。
+    wechat_task = asyncio.create_task(run_wechat_channel(runtime, channels))
+    proactive_task = asyncio.create_task(run_proactive(runtime, channels))
 
     try:
-        # 微信在后台任务中登录和收信，命令行不需要等待扫码完成。
-        await run_cli(runtime)
+        await run_cli(runtime, channels)
     finally:
-        # 命令行正常退出或发生异常都走相同的收尾路径，避免提前关闭数据库。
         runtime.stop_event.set()
 
         try:
-            await wechat_task
+            # main() 外层将在这里返回后关闭数据库，所以先等发送和写回完成。
+            await asyncio.gather(wechat_task, proactive_task)
         finally:
             signal.signal(signal.SIGINT, previous_sigint)
-
 
 def main() -> None:
     """读取配置、初始化两类 SQLite 存储，并运行唯一的阿梦实例。"""
