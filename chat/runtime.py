@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     # 只在类型检查时导入聊天核心，运行时避免引入模型、工具及其初始化依赖。
-    from AMeng import AMeng
+    from chat.agent import AMeng
 
 
 # 测试模式只缩短等待时间，仍使用正式的分时段概率规则。

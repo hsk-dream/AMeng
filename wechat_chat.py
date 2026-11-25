@@ -4,7 +4,7 @@ from logging import Logger
 import qrcode
 
 from app_log import configure_logging, log_error
-from chat_runtime import ChatRuntime
+from chat.runtime import ChatRuntime
 import base64
 from io import BytesIO
 

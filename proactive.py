@@ -7,7 +7,7 @@ from datetime import datetime
 from logging import Logger
 
 from app_log import log_error
-from chat_runtime import BEIJING_TIME, ChatRuntime, ContactPlan
+from chat.runtime import BEIJING_TIME, ChatRuntime, ContactPlan
 from proactive_channels import (
     CHANNEL_PRIORITY,
     ChannelRegistry,

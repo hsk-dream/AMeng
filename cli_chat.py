@@ -4,7 +4,7 @@ import asyncio
 import sys
 
 from app_log import configure_logging, log_error
-from chat_runtime import ChatRuntime
+from chat.runtime import ChatRuntime
 from proactive_channels import ChannelRegistry, ChannelSender, ChannelUnavailable
 
 async def run_cli(runtime: ChatRuntime, channels: ChannelRegistry) -> None:
