@@ -24,3 +24,9 @@ venv/
 .coverage.*
 htmlcov/
 .tmp/
+
+# 本项目测试openwiki 的本地数据,后续不使用openwiki
+openwiki/
+
+# 本项目的个人文档和笔记不提交
+docs/

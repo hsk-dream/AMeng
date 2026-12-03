@@ -36,6 +36,21 @@ python main.py
 | `EMBEDDING_MODEL`、`SENTENCE_TRANSFORMERS_HOME` | 嵌入模型名和模型缓存目录。入库和检索共用模型。 |
 | `PROJECT_ROOT`、`DB_DIR` | 仅建库入口使用，从两者组成的目录下读取 `raw_data/*.txt`。这是独立于聊天数据库的配置。 |
 
+## 聊天归档与记忆处理
+
+`memory` 包提供聊天归档、chunk 导出和 Hindsight 增量入库；Dream 将这些阶段串起来，每次运行一轮。当前由用户手动执行，聊天时的 Hindsight 检索和自动调度尚未接入。
+
+在项目根目录、`py312ameng` 环境中运行所需命令：
+
+```powershell
+python -m memory archive
+python -m memory export
+python -m memory sync
+python -m memory dream
+```
+
+前三个命令分别执行归档、导出和同步；`dream` 一次执行完整流程。配置、数据格式、恢复规则和代码调用示例集中在 [记忆处理文档](memory/README.md)。
+
 ## 普通回复和主动联系
 
 - **普通回复**。终端直接回复，微信可以根据对话选择直接回复、简短收尾或静默。两个入口都使用 `private_chat` 会话。来信带有时间和通道标记，例如 `[2026-11-25 09:30][cli]: 早上好`，从微信收到的消息使用 `[wechat]`。
@@ -60,6 +75,7 @@ python main.py
 | [proactive/scheduler.py](proactive/scheduler.py)、[proactive/registry.py](proactive/registry.py) | 调度器决定何时发送，注册表提供各通道的发送能力。 |
 | [tools/my_tools.py](tools/my_tools.py)、[tools/RAG/](tools/RAG/) | Agent 工具，以及知识库的建库、检索和独立问答示例。 |
 | [app_log.py](app_log.py) | 配置控制台日志和 `data/logs/` 下的滚动日志文件。 |
+| [memory/README.md](memory/README.md) | 聊天归档、分块导出、Hindsight 同步和 Dream 的说明与代码入口。 |
 
 学习 RAG 时，可以顺着 [build_index.py](tools/RAG/build_index.py) → [search.py](tools/RAG/search.py) → [ask_example.py](tools/RAG/ask_example.py) 阅读。建库脚本会修改 Qdrant 集合。已有索引时，可以从根目录运行 `python tools/RAG/ask_example.py`，查看带来源编号的原文和模型回答。
 
