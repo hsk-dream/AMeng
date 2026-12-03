@@ -1,11 +1,15 @@
-from langchain.tools import tool
+from collections.abc import Callable
+from threading import Lock
+
 from dotenv import load_dotenv
+from langchain_core.tools import BaseTool
 from langchain_tavily import TavilySearch
+from langgraph.store.base import BaseStore
 from pydantic import BaseModel, Field
 
+from chat.user_profile import UserProfile
 from .utils import test_tool
 import os
-from datetime import date
 import requests
 
 from typing import Any, Literal
@@ -192,34 +196,76 @@ def birthday_fortune(year: int, month: int, day: int) -> dict:
     }
 #endregion
 
-@tool
-def save_user_memory(
-    key: Literal["name", "birthday", "preferences"],
-    value: str,
-    runtime: ToolRuntime[Any],
-) -> str:
-    """保存用户明确提供的姓名、生日或回答偏好。
+def make_user_memory(store: BaseStore) -> tuple[Callable[[str], UserProfile], BaseTool]:
+    """为一个阿梦实例创建共享资料缓存，返回读取函数和聊天保存工具。"""
+    cache: dict[str, UserProfile] = {}
+    lock = Lock()
 
-    name 表示姓名，birthday 表示生日，preferences 表示回答偏好。
-    同名字段会覆盖旧值；保存 preferences 时应提供完整的偏好描述。
-    不保存推测、算命结果或搜索工具返回的信息。
-    """
-    # 存储未接入时立即报错，避免返回已保存而实际没有写入。
-    if runtime.store is None:
-        raise RuntimeError("尚未配置长期记忆存储")
+    def load_locked(user_id: str) -> UserProfile:
+        """调用方持有资料锁，每位用户首次访问才读取数据库。"""
+        if user_id not in cache:
+            item = store.get(("users", user_id), "profile")
+            if item is None:
+                # 缓存空资料，用户首次提供信息时才创建数据库记录。
+                cache[user_id] = UserProfile(user_id=user_id)
+            else:
+                cache[user_id] = UserProfile.model_validate(item.value)
+        return cache[user_id]
 
-    # 去掉首尾空白，防止空白输入覆盖已经保存的资料。
-    value = value.strip()
-    if not value:
-        return "没有保存：内容不能为空。"
+    def get_profile(user_id: str) -> UserProfile:
+        with lock:
+            # 读取方得到独立副本，防止意外修改尚未写入数据库的字段。
+            return load_locked(user_id).model_copy()
 
-    # 用户身份由程序上下文提供，模型无需填写 user_id。
-    namespace = ("users", runtime.context.user_id)
+    @tool(parse_docstring=True)
+    def save_user_memory(
+        key: Literal["name", "preferred_name", "birthday", "preferences"],
+        value: str,
+        runtime: ToolRuntime[Any],
+    ) -> str:
+        """用户明确提供或更正本人的资料时调用，每次保存一个字段。
 
-    # 每个用户分别保存资料；同一字段再次写入时更新原值。
-    runtime.store.put(namespace, key, {"value": value})
+        只记录用户亲自确认的信息，跳过推测、他人的资料、算命结果和搜索结果。
 
-    return f"已保存用户资料：{key}"
+        Args:
+            key: 要更新的字段。“我叫张明”使用 name，“以后叫我大梦”使用 preferred_name。
+                公历出生日期使用 birthday，对阿梦回答方式的偏好使用 preferences。
+            value: 该字段的新内容。生日需经用户确认公历年月日，按 YYYY-MM-DD 填写。
+                更新回答偏好时，保留仍然适用的旧偏好，传入合并后的完整描述。
+        """
+        value = value.strip()
+        if not value:
+            return "没有保存，资料内容不能为空。"
+
+        field_value: str | date = value
+        if key == "birthday":
+            try:
+                field_value = date.fromisoformat(value)
+            except ValueError:
+                return "没有保存，请确认完整、有效的公历出生日期。"
+            # fromisoformat 还接受紧凑日期和周日期，工具只接收完整的年月日格式。
+            if field_value.isoformat() != value:
+                return "没有保存，请使用 YYYY-MM-DD 格式提供生日。"
+
+        user_id = runtime.context.user_id
+        # 同轮的多个工具调用可能并行，整段更新持锁，避免后一次写入覆盖其他字段。
+        with lock:
+            current = load_locked(user_id)
+            if getattr(current, key) == field_value:
+                return f"用户资料 {key} 已经是这个值。"
+
+            updated = current.model_copy()
+            setattr(updated, key, field_value)
+            updated.updated_at = datetime.now(timezone.utc)
+
+            # 按固定 key 保存完整资料。写库成功后才替换缓存，失败时仍可读到旧版本。
+            payload = updated.model_dump(mode="json", exclude_none=True)
+            store.put(("users", user_id), "profile", payload)
+            cache[user_id] = updated
+
+        return f"已保存用户资料：{key}"
+
+    return get_profile, save_user_memory
 
 @tool
 def search_local_knowledge(question: str) -> str:
@@ -230,5 +276,9 @@ def search_local_knowledge(question: str) -> str:
     return passages or "本地知识库为空，暂无可引用的资料。"
 
 if __name__ == "__main__":
+    from langgraph.store.memory import InMemoryStore
 
-    test_tool(birthday_fortune)
+    # 仅查看模型能看到的工具说明和参数，使用临时内存存储即可。
+    _, save_user_memory = make_user_memory(InMemoryStore())
+    test_tool(save_user_memory)
+    # test_tool(birthday_fortune)
