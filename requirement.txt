@@ -1,0 +1,27 @@
+# AMeng 直接依赖及运行时加载的后端，版本取自 py312ameng（Windows x64，Python 3.12.16）。
+
+# 聊天模型、Agent 与 SQLite 会话存储
+langchain==1.4.7
+langchain-core==1.7.3
+langchain-deepseek==1.1.1
+langgraph==1.2.19
+langgraph-checkpoint==4.3.1
+langgraph-checkpoint-sqlite==3.1.3
+pydantic==2.14.2
+python-dotenv==1.2.4
+
+# 统一 Web 服务入口
+fastapi==0.165.0
+uvicorn==0.54.0
+
+# 微信收发、二维码与图片
+wechatbot-sdk==0.3.0
+qrcode==8.2
+pillow==13.0.0
+
+# 聊天中的 Tavily 联网搜索
+langchain-tavily==0.2.18
+
+# 离线记忆的文本分块与 Hindsight 同步
+langchain-text-splitters==1.1.3
+hindsight-client==1.3.0

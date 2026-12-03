@@ -1,16 +1,17 @@
 """根据当前阶段从环境读取配置，由命令入口负责加载 .env。"""
 
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+from chat.session import make_checkpoint_thread_id
 
 
 @dataclass(frozen=True)
 class ArchiveConfig:
     source_path: Path
     archive_path: Path
-    thread_id: str
+    checkpoint_thread_id: str
     gap_minutes: int = 60
 
 
@@ -18,7 +19,7 @@ class ArchiveConfig:
 class ExportConfig:
     archive_path: Path
     output_root: Path
-    thread_id: str
+    checkpoint_thread_id: str
     max_chars: int
 
 
@@ -26,7 +27,7 @@ class ExportConfig:
 class SyncConfig:
     archive_path: Path
     output_root: Path | None
-    thread_id: str
+    checkpoint_thread_id: str
     server_url: str
     bank_id: str
     max_chars: int | None
@@ -36,11 +37,6 @@ def _archive_path(project_root: Path) -> Path:
     return (
         project_root / os.getenv("AMENG_CHAT_ARCHIVE_DIR") / os.getenv("AMENG_CHAT_DB_NAME")
     ).resolve()
-
-
-def _thread_id() -> str:
-    # 沿用 checkpoint 的序列化形式，确保中文用户名能定位到同一个会话。
-    return json.dumps([os.getenv("USER"), "private_chat"], ensure_ascii=False)
 
 
 def _max_chars() -> int:
@@ -63,7 +59,7 @@ def load_archive_config() -> ArchiveConfig:
     return ArchiveConfig(
         source_path=source_path,
         archive_path=archive_path,
-        thread_id=_thread_id(),
+        checkpoint_thread_id=make_checkpoint_thread_id(os.getenv("USER")),
         gap_minutes=int(os.getenv("AMENG_CHAT_BATCH_GAP_MINUTES", "60")),
     )
 
@@ -74,7 +70,7 @@ def load_export_config() -> ExportConfig:
     return ExportConfig(
         archive_path=_archive_path(project_root),
         output_root=(project_root / os.getenv("AMENG_CHAT_EXPORT_DIR")).resolve(),
-        thread_id=_thread_id(),
+        checkpoint_thread_id=make_checkpoint_thread_id(os.getenv("USER")),
         max_chars=_max_chars(),
     )
 
@@ -98,7 +94,7 @@ def load_sync_config(*, query_only: bool = False) -> SyncConfig:
     return SyncConfig(
         archive_path=_archive_path(project_root),
         output_root=output_root,
-        thread_id=_thread_id(),
+        checkpoint_thread_id=make_checkpoint_thread_id(os.getenv("USER")),
         server_url=server_url,
         bank_id=bank_id,
         max_chars=max_chars,

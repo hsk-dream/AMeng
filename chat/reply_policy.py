@@ -1,12 +1,11 @@
-
 import json
+import logging
 from typing import Literal
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
-import logging
 
 logger = logging.getLogger("ameng.policy")
 
@@ -19,14 +18,24 @@ ReplyMode = Literal["reply", "close", "silent", "silent_task"]
 
 
 class TurnDecision(BaseModel):
-    """判断当前用户来信应该怎样回应。"""
+    """微信来信分类器的输出，记录对当前这条来信的判断。
+
+    根据最近的对话和当前来信，必须选定一个 reply_mode：正常回复用 reply，
+    自然收尾用 close，仅记录来信用 silent，办完用户交代的事但不发回复用 silent_task。
+    """
 
     reply_mode: ReplyMode = Field(description="本轮来信的处理方式")
 
-class ChatState(AgentState, total=False):
-   """保存当前来信的回复方式，供本轮 Agent 使用。"""
 
-   reply_mode: ReplyMode
+class ChatState(AgentState, total=False):
+    """在 AgentState 的消息历史之外，保存本轮聊天使用的回复模式。
+
+    total=False 允许初始状态中缺少 reply_mode。每轮开始时，before_agent()
+    都会写入本轮的值：Web 直接写入 reply，微信使用 TurnDecision 的分类结果。
+    后续步骤读取同一个值来调整提示词、清理静默任务的最终答复，以及决定发送哪些气泡。
+    """
+
+    reply_mode: ReplyMode
 
 
 def recent_dialogue(messages, limit: int) -> list[dict[str, str]]:
@@ -50,21 +59,10 @@ def recent_dialogue(messages, limit: int) -> list[dict[str, str]]:
     return recent
 
 
-# DECISION_PROMPT = """
-# 你负责判断阿梦如何处理微信来信。下面的对话按时间排列，最后一条是用户刚发来的消息。
-# 只输出 reply_mode。
-
-# reply_mode 按对话含义判断：
-# - reply：对方在提问、求助、分享值得回应的事，或接下了阿梦刚才的提议。
-# - close：对方要走了或事情说完了，回一句回应或道别很自然。
-# - silent：对方明确说这条不用回，或双方已经收尾，这条只是礼貌附和，没有待办。
-# - silent_task：对方明确交代了一件要做的事，同时表示不用回复。
-# - 对方单独发来图片时，通常是在分享，按 reply 处理；配文明确说“不用回”时，继续按 silent 或 silent_task 的规则判断。
-# """
 DECISION_PROMPT = """
 你负责判断阿梦如何处理用户来信。
 下面的对话按时间排列，最后一条是用户刚发来的消息。
-消息开头的时间以及 [cli]、[wechat]、[qq] 等标记由程序添加，表示时间和来源。
+消息开头的时间以及 [web]、[wechat] 标记由程序添加，表示时间和来信来源。
 不同通道来源属于同一位用户，请结合整段对话判断。
 只输出 reply_mode。
 
@@ -75,6 +73,7 @@ reply_mode 按对话含义判断：
 - silent_task：对方明确交代了一件要做的事，同时表示不用回复。
 - 对方单独发来图片时，通常是在分享，按 reply 处理；配文明确说“不用回”时，继续按静默规则判断。
 """
+
 
 class ReplyPolicy(AgentMiddleware):
     """决定本轮的回复方式，并清理静默任务产生的最终答复。"""
@@ -96,8 +95,8 @@ class ReplyPolicy(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     def before_agent(self, state: ChatState, runtime: Runtime):
         """在正式回答前判定本轮的回复方式，纯静默时提前结束。"""
-        # 直答策略由入口选择，省去一次分类模型调用。
-        if runtime.context.reply_policy == "direct":
+        # Web 请求直接作答，只有微信来信需要分类以决定回复、收尾或静默。
+        if runtime.context.channel == "web":
             return {"reply_mode": "reply"}
 
         # 结合当前来信和近期的对话判断语境，例如双方是否已经道别。

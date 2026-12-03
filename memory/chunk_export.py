@@ -82,7 +82,7 @@ def publish_chunk(text, destination):
             temporary_path.unlink(missing_ok=True)
 
 
-def export_chunks(conn, output_root, thread_id, max_chars, *, now=None):
+def export_chunks(conn, output_root, checkpoint_thread_id, max_chars, *, now=None):
     """导出新增消息涉及 batch 的完整快照；全部文件和日志成功后才推进游标。
 
     同一末批可能后续追加，因而不同轮次可能有重复消息，不能直接全目录上传。
@@ -103,14 +103,14 @@ def export_chunks(conn, output_root, thread_id, max_chars, *, now=None):
         last = conn.execute("""
             SELECT new_end_seq FROM chunk_export_logs
             WHERE thread_id = ? ORDER BY export_id DESC LIMIT 1
-        """, (thread_id,)).fetchone()
+        """, (checkpoint_thread_id,)).fetchone()
         last_seq = last[0] if last is not None else 0
         # 在同一事务中一次取出新增批次、数量和范围，避免先单独查询全会话上界。
         changed = conn.execute("""
             SELECT batch_no, MIN(seq) AS first_new_seq, MAX(seq) AS last_new_seq, COUNT(*) AS new_count
             FROM archive_messages WHERE thread_id = ? AND seq > ?
             GROUP BY batch_no ORDER BY batch_no
-        """, (thread_id, last_seq)).fetchall()
+        """, (checkpoint_thread_id, last_seq)).fetchall()
         if not changed:
             return stats
         upper_seq = max(item["last_new_seq"] for item in changed)
@@ -120,7 +120,7 @@ def export_chunks(conn, output_root, thread_id, max_chars, *, now=None):
             messages = conn.execute("""
                 SELECT seq, message_type, text_content FROM archive_messages
                 WHERE thread_id = ? AND batch_no = ? AND seq <= ? ORDER BY seq
-            """, (thread_id, item["batch_no"], upper_seq)).fetchall()
+            """, (checkpoint_thread_id, item["batch_no"], upper_seq)).fetchall()
             batches.append({"batch_no": item["batch_no"], "messages": messages})
         chunks, oversized, split_messages = build_chunks(batches, max_chars)
 
@@ -150,7 +150,7 @@ def export_chunks(conn, output_root, thread_id, max_chars, *, now=None):
                 max_chunk_chars, batch_nos, oversized_batches, split_message_seqs, files_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            thread_id, exported_at.isoformat(), export_day, str(day_dir), round_no,
+            checkpoint_thread_id, exported_at.isoformat(), export_day, str(day_dir), round_no,
             min(item["first_new_seq"] for item in changed), upper_seq, new_count, message_count,
             max_chars, json.dumps([batch["batch_no"] for batch in batches]),
             json.dumps(oversized), json.dumps(split_messages), json.dumps(files, ensure_ascii=False),
@@ -172,7 +172,7 @@ def run_export(config: ExportConfig) -> dict:
     archive_uri = config.archive_path.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(archive_uri, uri=True)) as conn:
         initialize_export_logs(conn)
-        stats = export_chunks(conn, config.output_root, config.thread_id, config.max_chars)
+        stats = export_chunks(conn, config.output_root, config.checkpoint_thread_id, config.max_chars)
     # 算法只返回数据；成功发布之后由执行层记录警报，CLI 与 Dream 使用同一出口。
     logger = logging.getLogger("ameng.dream")
     for item in stats["oversized_batches"]:

@@ -6,9 +6,12 @@ from traceback import extract_tb
 
 LOG_DIR = Path(__file__).resolve().parent / "data" / "logs"
 
-def configure_logging(channel: str) -> logging.Logger:
-    """返回通道或模块的 INFO 日志器，首次调用配置终端输出和滚动文件。"""
-    logger = logging.getLogger(f"ameng.{channel}")
+def configure_logging(component: str) -> logging.Logger:
+    """返回组件的 INFO 日志器，首次调用时配置终端输出和滚动文件。
+
+    组件名用于生成日志器名称（如 ameng.policy）和文件名（如 policy.log）。
+    """
+    logger = logging.getLogger(f"ameng.{component}")
     # 同名日志器会被重复获取，复用处理器可避免一条日志被写入多次。
     if logger.handlers:
         return logger
@@ -16,7 +19,7 @@ def configure_logging(channel: str) -> logging.Logger:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger.setLevel(logging.INFO)
 
-    # 由当前入口统一输出，避免同一条日志又被根 logger 打印一次。
+    # 由组件自己的处理器输出，避免同一条日志再由父日志器打印。
     logger.propagate = False
 
     formatter = logging.Formatter(
@@ -26,7 +29,7 @@ def configure_logging(channel: str) -> logging.Logger:
     console = logging.StreamHandler()
     # 写入前按约 2 MiB 的阈值检查轮转，最多保留 5 份备份，限制长期运行的日志体积。
     file_handler = RotatingFileHandler(
-        LOG_DIR / f"{channel}.log",
+        LOG_DIR / f"{component}.log",
         maxBytes=2 * 1024 * 1024,
         backupCount=5,
         encoding="utf-8",

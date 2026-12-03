@@ -34,7 +34,7 @@ CHAT_CONTEXT = r"""
 消息前缀：
 - 前缀格式为 [YYYY-MM-DD HH:MM][channel]: 。
 - 时间标记使用北京时间 UTC+8，具体含义见下面的消息类型说明。
-- wechat 表示微信，qq表示QQ，cli 表示命令行。
+- web 表示 Web 接口，wechat 表示微信。历史记录里的 cli 表示命令行，qq 表示 QQ。
 - 不同渠道中的 user 都是大梦，assistant 都是阿梦。
 
 回复与主动消息：
@@ -43,7 +43,7 @@ CHAT_CONTEXT = r"""
 - assistant 没有时间前缀时，没有独立记录精确发送时间；
   不要把前一条消息的时间当作其精确时间，也不要仅凭顺序认定立即回复。
   未明确记录回复渠道时，不要仅凭上一条消息推断渠道。
-- 当前系统为确认发送的主动消息添加时间和渠道前缀，记录确认发送时刻与实际渠道。
+- 旧记录中带有时间和渠道前缀的主动消息，记录的是当时确认发送的时刻与实际渠道。
 
 理解内容时：
 - 消息时间不一定是正文所述事件的发生时间。
@@ -159,7 +159,7 @@ def prepare_requests(conn, config, export_day=None):
                 WHERE u.server_url = ? AND u.bank_id = ? AND u.export_id = e.export_id
               )
             ORDER BY e.export_id
-        """, (config.thread_id, export_day, export_day, server_url, config.bank_id))
+        """, (config.checkpoint_thread_id, export_day, export_day, server_url, config.bank_id))
         for log in exports:
             day_dir = Path(log["output_dir"]).resolve()
             if day_dir.parent != output_root:
@@ -174,7 +174,7 @@ def prepare_requests(conn, config, export_day=None):
             messages = conn.execute("""
                 SELECT seq, batch_no, message_type, text_content FROM archive_messages
                 WHERE thread_id = ? AND seq BETWEEN ? AND ? ORDER BY seq
-            """, (config.thread_id, log["new_start_seq"], log["new_end_seq"])).fetchall()
+            """, (config.checkpoint_thread_id, log["new_start_seq"], log["new_end_seq"])).fetchall()
             if len(messages) != log["new_message_count"]:
                 raise _PreparationError(f"导出记录 {export_id} 的新增消息范围与归档不一致。")
             batches = []
@@ -204,7 +204,7 @@ def prepare_requests(conn, config, export_day=None):
                         operation_id, status, created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?)
                 """, (
-                    server_url, config.bank_id, config.thread_id, export_id, index,
+                    server_url, config.bank_id, config.checkpoint_thread_id, export_id, index,
                     min(sequences), max(sequences), json.dumps(sequences), source_files,
                     content, CHAT_CONTEXT, hashlib.sha256(content.encode("utf-8")).hexdigest(),
                     config.max_chars, document_id, str(uuid.uuid4()), created_at, created_at,
@@ -217,7 +217,7 @@ def _scope_filter(config, export_day):
     """明细查询与状态统计共用同一范围，避免会话或日期筛选不一致。"""
     # 恢复与统计仅以日志为准。即使 TXT 目录移动或归档表损坏，也能按原 UUID 查询。
     condition = "server_url = ? AND bank_id = ? AND thread_id = ?"
-    params = [config.server_url.rstrip("/"), config.bank_id, config.thread_id]
+    params = [config.server_url.rstrip("/"), config.bank_id, config.checkpoint_thread_id]
     if export_day is not None:
         condition += " AND export_id IN (SELECT export_id FROM chunk_export_logs WHERE export_day = ?)"
         params.append(export_day)

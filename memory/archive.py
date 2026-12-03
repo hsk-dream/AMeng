@@ -83,12 +83,12 @@ def message_sender(message):
     return None
 
 
-def load_tail_batch(conn, thread_id, serde):
+def load_tail_batch(conn, checkpoint_thread_id, serde):
     """从归档恢复末条有效时间、末批编号与参与方，供本次新增消息衔接。"""
     last = conn.execute("""
         SELECT sent_at, batch_no FROM archive_messages
         WHERE thread_id = ? ORDER BY seq DESC LIMIT 1
-    """, (thread_id,)).fetchone()
+    """, (checkpoint_thread_id,)).fetchone()
     if last is None:
         return None, 0, set()
 
@@ -101,7 +101,7 @@ def load_tail_batch(conn, thread_id, serde):
         FROM archive_messages
         WHERE thread_id = ? AND batch_no = ? AND message_type IN ('human', 'ai')
         ORDER BY seq DESC
-    """, (thread_id, last["batch_no"])):
+    """, (checkpoint_thread_id, last["batch_no"])):
         if row["message_type"] == "human":
             participants.add("user")
         elif "assistant" not in participants and row["text_content"].strip():
@@ -113,7 +113,7 @@ def load_tail_batch(conn, thread_id, serde):
     return previous_time, last["batch_no"], participants
 
 
-def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
+def import_checkpoints(source_conn, archive_conn, checkpoint_thread_id, gap_minutes=60):
     """只导入主命名空间的最新快照；已有消息只跳过，不覆盖也不删除。
 
     最近一次有新增消息的日志用于跳过相同 checkpoint，不回溯或验证父链。
@@ -137,14 +137,14 @@ def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
         last_log = archive_conn.execute("""
             SELECT checkpoint_id FROM archive_logs
             WHERE thread_id = ? ORDER BY log_id DESC LIMIT 1
-        """, (thread_id,)).fetchone()
+        """, (checkpoint_thread_id,)).fetchone()
         row = source_conn.execute("""
             SELECT checkpoint_id
             FROM checkpoints
             WHERE thread_id = ? AND checkpoint_ns = ''
             ORDER BY checkpoint_id DESC
             LIMIT 1
-        """, (thread_id,)).fetchone()
+        """, (checkpoint_thread_id,)).fetchone()
         if row is None:
             raise ValueError("原始数据库中没有当前会话的 checkpoint。")
 
@@ -157,14 +157,14 @@ def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
         row = source_conn.execute("""
             SELECT type, checkpoint FROM checkpoints
             WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?
-        """, (thread_id, head)).fetchone()
+        """, (checkpoint_thread_id, head)).fetchone()
         checkpoint = serde.loads_typed((row["type"], row["checkpoint"]))
         messages = checkpoint["channel_values"].get("messages", [])
         ids = [message.id for message in messages]
         if any(not key for key in ids) or len(ids) != len(set(ids)):
             raise ValueError("消息 ID 缺失或重复，无法可靠去重；本次导入已回滚。")
 
-        previous_time, batch_no, participants = load_tail_batch(archive_conn, thread_id, serde)
+        previous_time, batch_no, participants = load_tail_batch(archive_conn, checkpoint_thread_id, serde)
         first_new = None
         for message in messages:
             # 利用会话和消息 ID 的唯一索引逐条查询，不加载整份归档的 ID 清单。
@@ -172,7 +172,7 @@ def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
             exists = archive_conn.execute("""
                 SELECT 1 FROM archive_messages
                 WHERE thread_id = ? AND message_id = ?
-            """, (thread_id, message.id)).fetchone()
+            """, (checkpoint_thread_id, message.id)).fetchone()
             if exists is not None:
                 # 跳过旧 ID 时也不能重置时间或参与方，否则会破坏跨次衔接。
                 continue
@@ -204,7 +204,7 @@ def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
                     sent_at, time_source, batch_no
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                thread_id, message.id, message.type,
+                checkpoint_thread_id, message.id, message.type,
                 text, payload_type, payload,
                 sent_at.isoformat() if sent_at is not None else None, time_source, batch_no,
             ))
@@ -234,7 +234,7 @@ def import_checkpoints(source_conn, archive_conn, thread_id, gap_minutes=60):
                     added_messages, added_batches
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                thread_id, datetime.now(timezone(timedelta(hours=8))).isoformat(), head,
+                checkpoint_thread_id, datetime.now(timezone(timedelta(hours=8))).isoformat(), head,
                 first_new[0], last_new[0], first_new[1], last_new[1],
                 first_new[2], last_new[2],
                 stats["added_messages"], stats["added_batches"],
@@ -256,7 +256,7 @@ def run_archive(config: ArchiveConfig) -> dict:
         with closing(sqlite3.connect(archive_path)) as archive_conn:
             initialize_archive(archive_conn)
             stats = import_checkpoints(
-                source_conn, archive_conn, config.thread_id, gap_minutes=config.gap_minutes,
+                source_conn, archive_conn, config.checkpoint_thread_id, gap_minutes=config.gap_minutes,
             )
 
             # 在同一读取快照中查询累计数和末条成功日志，以免并发归档造成统计错位。
@@ -264,9 +264,9 @@ def run_archive(config: ArchiveConfig) -> dict:
             last_log = archive_conn.execute("""
                 SELECT checkpoint_id FROM archive_logs
                 WHERE thread_id = ? ORDER BY log_id DESC LIMIT 1
-            """, (config.thread_id,)).fetchone()
+            """, (config.checkpoint_thread_id,)).fetchone()
             total_messages = archive_conn.execute(
-                "SELECT COUNT(*) FROM archive_messages WHERE thread_id = ?", (config.thread_id,),
+                "SELECT COUNT(*) FROM archive_messages WHERE thread_id = ?", (config.checkpoint_thread_id,),
             ).fetchone()[0]
 
     # 首次遇到空快照时没有归档日志，直接返回 None 供入口展示。

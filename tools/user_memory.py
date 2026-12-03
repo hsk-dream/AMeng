@@ -1,0 +1,64 @@
+"""聊天工具更新阿梦持有的用户资料，并将变更写入长期存储。"""
+
+from datetime import date
+from typing import Any
+
+from langchain.tools import ToolRuntime, tool
+
+from chat.user_profile import UserProfile
+
+
+@tool(parse_docstring=True)
+def update_user_profile(
+    runtime: ToolRuntime[Any],
+    name: str | None = None,
+    preferred_name: str | None = None,
+    birthday: str | None = None,
+    preferences: str | None = None,
+) -> str:
+    """一次保存用户在本条来信中明确提供或更正的本人资料。
+
+    合并本条来信的变更，同一字段使用最后确认的值，未提供的字段保持原值。
+    只记录用户亲自确认的信息，跳过推测、他人的资料和搜索结果。
+
+    Args:
+        name: 用户的姓名，例如“我叫张明”中的“张明”。
+        preferred_name: 用户希望阿梦使用的称呼，例如“以后叫我大梦”中的“大梦”。
+        birthday: 用户确认的完整公历出生日期，按 YYYY-MM-DD 填写。
+        preferences: 用户对阿梦回答方式的偏好，保留仍适用的旧偏好并传入完整描述。
+    """
+    supplied = dict(name=name, preferred_name=preferred_name, birthday=birthday, preferences=preferences)
+    changes: dict[str, str | date] = {
+        field: value.strip() for field, value in supplied.items() if value is not None
+    }
+    if not changes:
+        return "没有保存，请至少提供一项要更新的资料。"
+    if any(value == "" for value in changes.values()):
+        return "没有保存，资料内容不能为空。"
+    if birthday is not None:
+        birthday = birthday.strip()
+        try:
+            parsed = date.fromisoformat(birthday)
+        except ValueError:
+            return "没有保存，请确认完整、有效的公历出生日期。"
+        # fromisoformat 也接受紧凑日期和周日期，资料工具只接收完整年月日。
+        if parsed.isoformat() != birthday:
+            return "没有保存，请使用 YYYY-MM-DD 格式提供生日。"
+        changes["birthday"] = parsed
+
+    if runtime.store is None:
+        raise RuntimeError("尚未配置用户资料存储")
+    profile: UserProfile = runtime.context.profile
+    saved = profile.save_changes(runtime.store, changes)
+    if saved:
+        return "已保存用户资料：" + "、".join(saved)
+    return "本次无需更新用户资料。"
+
+
+if __name__ == "__main__":
+    import json
+
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    # 仅预览模型可见的工具参数，无需创建阿梦或打开资料库。
+    print(json.dumps(convert_to_openai_tool(update_user_profile), indent=2, ensure_ascii=False))
