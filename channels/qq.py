@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
-from logging import Logger
+from functools import partial
 
 import aiohttp
 import httpx
@@ -12,7 +12,7 @@ from qqbot_agent_sdk import EventParser, InboundEvent, MessageAttachment, QQApiC
 from qqbot_agent_sdk.constants import MAX_MESSAGE_LENGTH
 
 from app_log import configure_logging, log_error
-from channels.images import image_content_block
+from channels.images import build_image_message
 from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
@@ -132,26 +132,6 @@ async def _download_image(media: httpx.AsyncClient, attachment: MessageAttachmen
     return bytes(data)
 
 
-async def _build_image_content(
-    media: httpx.AsyncClient, images: list[MessageAttachment], caption: str, logger: Logger,
-) -> list[str | dict]:
-    """保留配文及每张图片的位置，单个附件失败时让阿梦知道缺的是哪一张。"""
-    parts: list[str | dict] = [
-        {"type": "text", "text": f"[用户发来 {len(images)} 张图片]\n{caption}".rstrip()}
-    ]
-    for number, attachment in enumerate(images, start=1):
-        try:
-            block = image_content_block(await _download_image(media, attachment))
-        except Exception as exc:
-            # 下载和格式校验都可能失败；日志不包含带签名的媒体地址，后续附件继续处理。
-            log_error(logger, f"QQ 第 {number} 张图片读取失败", exc)
-            parts.append({"type": "text", "text": f"\n[第 {number} 张图片未能读取]"})
-            continue
-        parts.append({"type": "text", "text": f"\n[第 {number} 张图片]"})
-        parts.append(block)
-    return parts
-
-
 async def qq_messages(
     api: QQApiClient, *, accept_private_message: Callable[[InboundEvent], bool],
 ) -> AsyncGenerator[InboundEvent, None]:
@@ -214,7 +194,7 @@ async def _reply_to_owner(
 
     async with runtime.turn() as reply:
         query = (
-            await _build_image_content(media, images, event.content, logger)
+            await build_image_message(images, event.content, partial(_download_image, media), logger)
             if images
             else event.content
         )

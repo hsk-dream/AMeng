@@ -4,10 +4,10 @@ from logging import Logger
 
 import qrcode
 from aiohttp import ClientConnectorError, ConnectionTimeoutError
-from wechatbot import ApiError, IncomingMessage, NoContextError, WeChatBot
+from wechatbot import ApiError, ImageContent, IncomingMessage, NoContextError, WeChatBot
 
 from app_log import configure_logging, log_error
-from channels.images import image_content_block
+from channels.images import build_image_message
 from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
@@ -17,38 +17,13 @@ def show_login_code(url: str) -> None:
     qrcode.make(url).show()
 
 
-async def build_image_content(
-    msg: IncomingMessage,
-    bot: WeChatBot,
-    caption: str,
-    logger: Logger,
-) -> list[str | dict]:
-    """按发送顺序组装微信配文和图片，单张读取失败时保留其他内容。"""
-    parts: list[str | dict] = [
-        {"type": "text", "text": f"[用户发来 {len(msg.images)} 张图片]\n{caption}".rstrip()}
-    ]
-
-    for number, img in enumerate(msg.images, start=1):
-        try:
-            # 原图信息更完整，只有缺少原图引用时才使用缩略图。
-            if img.media:
-                data = await bot.download_raw(img.media, img.aes_key)
-            elif img.thumb_media:
-                data = await bot.download_raw(img.thumb_media)
-            else:
-                raise ValueError("缺少微信媒体引用")
-
-            image_block = image_content_block(data)
-        except Exception as exc:
-            # 保留配文和其他成功的图片，并告诉模型具体哪一张没有读到。
-            log_error(logger, f"微信第 {number} 张图片读取失败", exc)
-            parts.append({"type": "text", "text": f"\n[第 {number} 张图片未能读取]"})
-            continue
-
-        parts.append({"type": "text", "text": f"\n[第 {number} 张图片]"})
-        parts.append(image_block)
-
-    return parts
+async def _download_image(bot: WeChatBot, image: ImageContent) -> bytes:
+    """微信优先下载原图；仅有缩略图引用时，仍保留可用的图片。"""
+    if image.media:
+        return await bot.download_raw(image.media, image.aes_key)
+    if image.thumb_media:
+        return await bot.download_raw(image.thumb_media)
+    raise ValueError("缺少微信媒体引用")
 
 
 async def reply_to_message(
@@ -79,7 +54,7 @@ async def reply_to_message(
         # 一轮从准备图文持续到最后一个气泡发完，Web 来信在同一把会话锁上排队。
         async with runtime.turn() as reply:
             query = (
-                await build_image_content(msg, bot, text, logger)
+                await build_image_message(msg.images, text, partial(_download_image, bot), logger)
                 if msg.images
                 else text
             )

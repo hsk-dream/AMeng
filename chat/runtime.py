@@ -15,6 +15,7 @@ from channels.outbound import (
 )
 
 if TYPE_CHECKING:
+    from channels.images import ImageMessage
     from chat.agent import AMeng, ChatChannel
 
 
@@ -56,7 +57,7 @@ class ChatRuntime:
 
     async def _reply(
         self,
-        query: str | list[str | dict],
+        query: str | ImageMessage,
         *,
         channel: ChatChannel,
     ) -> list[str]:

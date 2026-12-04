@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from channels.images import load_image_block
 from .config import ArchiveConfig
 
 
@@ -194,9 +195,18 @@ def import_checkpoints(source_conn, archive_conn, checkpoint_thread_id, gap_minu
                 batch_no += 1
                 participants = set()
 
-            # text_content 保存换行处理后的正文；payload 仍保留原始换行、图片块和其他字段。
-            # 不同 ID 即使文字相同也分别保存；seq 自动记录首次归档的顺序。
-            payload_type, payload = serde.dumps_typed(message)
+            archived_message = message
+            if message.type == "human" and (image_ids := message.additional_kwargs.get("image_ids")):
+                # 按收图顺序填充归档副本；缺失标记属于附件状态，text_content 仍保留用户原话。
+                content = [message.content] if isinstance(message.content, str) else list(message.content)
+                for image_id in image_ids:
+                    try:
+                        block = load_image_block(image_id)
+                    except FileNotFoundError:
+                        block = {"type": "text", "text": f"[原图缺失：{image_id}]"}
+                    content.append(block)
+                archived_message = message.model_copy(update={"content": content})
+            payload_type, payload = serde.dumps_typed(archived_message)
             cursor = archive_conn.execute("""
                 INSERT INTO archive_messages (
                     thread_id, message_id, message_type,

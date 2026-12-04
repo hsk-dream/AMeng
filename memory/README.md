@@ -23,7 +23,15 @@ python -m memory archive
 | `chunk_export_logs` | 每次成功导出的 chunk 清单、来源批次和新增消息范围，同时保存导出进度。 |
 | `hindsight_upload_logs` | 固定入库请求、文档 ID、操作 UUID 和处理状态，支持中断后查询原任务。 |
 
-`archive_messages` 保存 `seq`、`thread_id`、`message_id`、`message_type`、`text_content`、`payload_type`、`payload`，以及 `sent_at`、`time_source`、`batch_no`。`seq` 表示首次归档顺序；`text_content` 便于直接查看，`payload` 保留完整原始消息，包括图片块、工具结果和其他原始字段。当前不额外提取或处理图片。
+`archive_messages` 保存 `seq`、`thread_id`、`message_id`、`message_type`、`text_content`、`payload_type`、`payload`，以及 `sent_at`、`time_source`、`batch_no`。`seq` 表示首次归档顺序，`text_content` 便于直接查看。读取 `payload` 可还原消息正文、原始字段和工具结果。
+
+微信和 QQ 的图片编号格式为 `YYYY-MM-DD_<64位小写十六进制SHA-256>`，日期取首次收图时的北京时间。检查点在消息正文和 `additional_kwargs["image_ids"]` 中保存完整编号。图库位于项目根目录的 `data/media/images/`，原图文件名为完整编号加扩展名。
+
+首次归档图文消息时，程序保留配文和全部图片编号，并按 `image_ids` 的顺序把附件放入归档消息的 `payload`。能读取的原图以完整图片块保存。若某张原图丢失，对应位置保存文字标记 `[原图缺失：<完整图片编号>]`，随后继续归档其余图片和后面的消息。
+
+缺图标记记录的是首次归档时的附件状态。`text_content` 仍取自原聊天正文，供 TXT 导出和 Hindsight 使用。增量归档会跳过已有消息 ID，因此日后找回原图放回图库后，在线聊天可以重新读图，已归档消息仍保留首次记录的标记。
+
+备份在线聊天数据时，同时保存检查点数据库和 `data/media/images/`，以便阿梦日后仍能通过编号查看旧图。恢复图库时保留原文件名，日期也是检查点引用的一部分。
 
 新消息写入 `text_content` 前，先将 CRLF（`\r\n`）和单个 CR（`\r`）统一为 LF（`\n`），再把每一个实际 LF 换行替换为一个普通空格。连续两个实际换行会得到两个空格，不合并其他空白，不移除原有空格或制表符；正文中由反斜杠与字母 `n` 组成的字面文本 `\n` 保持不变。
 

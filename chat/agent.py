@@ -11,6 +11,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
+from channels.images import ImageMessage
+from chat.images import attach_chat_images
 from chat.prompts import build_system_prompt
 from chat.reply_policy import ReplyPolicy
 from chat.session import make_checkpoint_thread_id
@@ -52,8 +54,8 @@ class AMeng:
         self.agent = create_agent(
             model=model,
             tools=[make_web_search(), get_beijing_time, update_user_profile],
-            # 回复策略先确定本轮模式，动态提示词在模型调用时据此补充指令。
-            middleware=[ReplyPolicy(model), build_system_prompt],
+            # 回复策略先确定本轮模式；仅在调用主模型时组装动态提示词和所需的原图。
+            middleware=[ReplyPolicy(model), build_system_prompt, attach_chat_images],
             context_schema=AgentContext,
             checkpointer=checkpointer,
             store=store,
@@ -74,7 +76,7 @@ class AMeng:
 
     def chat(
         self,
-        query: str | list[str | dict],
+        query: str | ImageMessage,
         *,
         channel: ChatChannel,
     ) -> list[str]:
@@ -82,16 +84,15 @@ class AMeng:
 
         now = datetime.now(timezone(timedelta(hours=8)))
         prefix = f"[{now:%Y-%m-%d %H:%M}][{channel}]: "
-
-        if isinstance(query, str):
-            query = prefix + query
+        if isinstance(query, ImageMessage):
+            # 附件编号来自通道保存结果；用户在普通文字中粘贴的编号仅作为正文。
+            message = HumanMessage(content=prefix + query.text, additional_kwargs={"image_ids": query.image_ids})
         else:
-            # 图文消息用独立文本块承载前缀，保留原有配文和图片的顺序。
-            query = [{"type": "text", "text": prefix}, *query]
+            message = HumanMessage(content=prefix + query)
 
         # 微信和 QQ 已在入口核对身份，三个通道共用本人的私聊历史和资料。
         state = self.agent.invoke(
-            {"messages": [HumanMessage(content=query)]},
+            {"messages": [message]},
             config=self._chat_config,
             context=AgentContext(channel=channel, profile=self.profile),
         )
