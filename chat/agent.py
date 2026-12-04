@@ -20,7 +20,7 @@ from tools.user_memory import update_user_profile
 
 
 # 标记本轮来信的来源，供回复策略和消息分段使用。
-ChatChannel = Literal["web", "wechat"]
+ChatChannel = Literal["web", "wechat", "qq"]
 
 
 @dataclass
@@ -41,7 +41,7 @@ SYSTEM_PROMPT_TEMPLATE = """{base_prompt}
 称呼用户时优先使用 preferred_name，未填写时可以使用 name。用户只说“以后叫我某某”时，将其保存为 preferred_name。
 只保存用户明确说过的本人资料，跳过猜测和他人的信息。只有工具返回成功后才能声称已经保存。
 用户消息格式为 [年-月-日 时:分][通道名称]: 正文。
-[web] 表示 Web，[wechat] 表示微信。
+[web] 表示 Web，[wechat] 表示微信，[qq] 表示 QQ。
 不同通道属于同一位用户，共享同一段聊天历史。切换通道不表示更换用户。
 用户消息的时间是程序处理来信时的北京时间。
 理解“今天、昨天、明天”时，以对应消息的时间为准。
@@ -76,11 +76,11 @@ def render_system_prompt(profile: UserProfile) -> str:
 
     【输出格式】
     根据当前来信的通道安排排版，所有通道保持同一份人设。
-    微信中，一条能说完整就发一条。
-    有自然停顿且下一条有新内容时，用空行分隔；单次换行用于同一条消息内排版。
+    在微信和 QQ 中，一条能说完整就发一条。
+    有自然停顿且下一条有新内容时，用空行分隔。单次换行用于同一条消息内排版。
     每条消息都要有单独发出去的理由，不为了分条而分条。
     完整句子和需要对照阅读的步骤放在同一条消息里。
-    Web 回复保留完整正文和自然段落。
+    Web 用一条消息回复，保留完整正文和自然段落。
     """
 
     # 用户标识由服务端使用，只把聊天需要的已填字段交给模型。
@@ -153,7 +153,7 @@ class AMeng:
             # 图文消息用独立文本块承载前缀，保留原有配文和图片的顺序。
             query = [{"type": "text", "text": prefix}, *query]
 
-        # Web 和微信共用私聊历史，同轮独立工具可并行执行。
+        # 微信和 QQ 已在入口核对身份，三个通道共用本人的私聊历史和资料。
         state = self.agent.invoke(
             {"messages": [HumanMessage(content=query)]},
             config={"configurable": {"thread_id": make_checkpoint_thread_id(self.profile.user_id)}},
@@ -167,8 +167,8 @@ class AMeng:
             return []
 
         text = state["messages"][-1].text.strip()
-        # 微信普通回复按空行分气泡，单次换行留在同一条消息里。
-        if channel == "wechat" and mode == "reply":
+        # 微信和 QQ 的普通回复按空行分气泡，单次换行留在同一条消息里。
+        if channel in ("wechat", "qq") and mode == "reply":
             paragraphs = re.split(r"\r?\n[ \t]*\r?\n", text)
             return [part.strip() for part in paragraphs if part.strip()]
         return [text] if text else []

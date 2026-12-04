@@ -1,4 +1,4 @@
-"""Web 和微信共用的会话与回合锁。"""
+"""各聊天通道共用的 Agent 调用与回合锁。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class ChatRuntime:
 
     @asynccontextmanager
     async def turn(self) -> AsyncGenerator[None, None]:
-        """串行处理整轮来信，包括微信图片准备和最后一个气泡的投递。"""
+        """串行处理整轮来信，包括消息准备和最后一次投递。"""
         async with self._turn_lock:
             if self._closing:
                 raise ChatStopping("阿梦正在关闭")
@@ -35,10 +35,8 @@ class ChatRuntime:
         *,
         channel: ChatChannel,
     ) -> list[str]:
-        """在当前回合内调用同步 Agent，事件循环仍可继续监听微信和 HTTP。"""
-        work = asyncio.create_task(asyncio.to_thread(
-            self.ameng.chat, query, channel=channel,
-        ))
+        """在线程中执行同步聊天，让事件循环继续接收各通道的消息。"""
+        work = asyncio.create_task(asyncio.to_thread(self.ameng.chat, query, channel=channel))
         # 请求取消无法终止工作线程。等它写完检查点后再退出回合、释放锁。
         cancelled = False
         while not work.done():
@@ -51,7 +49,7 @@ class ChatRuntime:
         return work.result()
 
     async def close(self) -> None:
-        """停止接收新回合，等当前回合完成后由 FastAPI 关闭微信和数据库。"""
+        """停止接收新回合，等当前回合完成后由 FastAPI 关闭通道和数据库。"""
         self._closing = True
         async with self._turn_lock:
             pass

@@ -26,6 +26,26 @@ async def run_wechat_channel(runtime: ChatRuntime) -> None:
         log_error(configure_logging("wechat"), "微信入口异常退出", exc)
 
 
+async def run_qq_channel(runtime: ChatRuntime) -> None:
+    """凭证齐全时启动 QQ 监听，并把允许私聊的本人标识交给通道。"""
+    app_id = os.getenv("QQ_BOT_APP_ID", "").strip()
+    secret = os.getenv("QQ_BOT_APP_SECRET", "").strip()
+    if not app_id or not secret:
+        if app_id or secret:
+            configure_logging("qq").warning("QQ 凭证未填全，请检查 QQ_BOT_APP_ID 和 QQ_BOT_APP_SECRET")
+        return
+    owner_openid = os.getenv("QQ_OWNER_OPENID", "").strip()
+    if not owner_openid:
+        # 空标识不会匹配私聊发件人，网关仍然可以显示收信提醒。
+        configure_logging("qq").warning("未设置 QQ_OWNER_OPENID，收到私聊或群内 @ 时仅显示提醒")
+    try:
+        from channels.qq import run_qq
+
+        await run_qq(runtime, app_id, secret, owner_openid)
+    except Exception as exc:
+        log_error(configure_logging("qq"), "QQ 入口异常退出", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_dotenv(override=True)
@@ -36,7 +56,7 @@ async def lifespan(app: FastAPI):
     checkpoint_path = db_dir / os.getenv("AMENG_CHECKPOINT_DB_NAME")
     memory_path = db_dir / os.getenv("AMENG_MEMORY_DB_NAME")
 
-    # 阿梦在启动时读取服务端用户的资料，两个通道共享同一个实例。
+    # Web、微信和已绑定的本人 QQ 私聊共用一个阿梦实例及同一份聊天历史。
     with (
         SqliteSaver.from_conn_string(str(checkpoint_path)) as checkpointer,
         SqliteStore.from_conn_string(str(memory_path)) as store,
@@ -45,18 +65,22 @@ async def lifespan(app: FastAPI):
         ameng = AMeng(checkpointer=checkpointer, store=store, user_id=os.getenv("USER"))
         runtime = ChatRuntime(ameng)
         app.state.runtime = runtime
-        # 微信扫码在后台等待，HTTP 接口可以立即接收请求。
-        wechat_task = asyncio.create_task(run_wechat_channel(runtime), name="wechat")
+        # 两个即时通信通道独立连接，HTTP 接口可以立即接收请求。
+        channels = (
+            asyncio.create_task(run_wechat_channel(runtime), name="wechat"),
+            asyncio.create_task(run_qq_channel(runtime), name="qq"),
+        )
         try:
             yield
         finally:
-            # 回合锁覆盖微信最后一个气泡。等它释放后再取消扫码或空闲轮询。
+            # 先等在途回复发完，再关闭监听和存储，避免投递过程中取消任务。
             await runtime.close()
-            wechat_task.cancel()
-            # 等微信清理完 SDK，只接受该任务自身的取消，其他异常仍由调用方处理。
-            await asyncio.wait([wechat_task])
-            if not wechat_task.cancelled():
-                wechat_task.result()
+            for task in channels:
+                task.cancel()
+            await asyncio.wait(channels)
+            for task in channels:
+                if not task.cancelled():
+                    task.result()
 
 
 app = FastAPI(title="AMeng API", lifespan=lifespan)

@@ -18,7 +18,7 @@ ReplyMode = Literal["reply", "close", "silent", "silent_task"]
 
 
 class TurnDecision(BaseModel):
-    """微信来信分类器的输出，记录对当前这条来信的判断。
+    """微信和本人 QQ 私聊共用的分类结果，记录对当前这条来信的判断。
 
     根据最近的对话和当前来信，必须选定一个 reply_mode：正常回复用 reply，
     自然收尾用 close，仅记录来信用 silent，办完用户交代的事但不发回复用 silent_task。
@@ -31,7 +31,7 @@ class ChatState(AgentState, total=False):
     """在 AgentState 的消息历史之外，保存本轮聊天使用的回复模式。
 
     total=False 允许初始状态中缺少 reply_mode。每轮开始时，before_agent()
-    都会写入本轮的值：Web 直接写入 reply，微信使用 TurnDecision 的分类结果。
+    都会写入本轮的值。Web 直接使用 reply，微信和本人 QQ 私聊使用 TurnDecision 的分类结果。
     后续步骤读取同一个值来调整提示词、清理静默任务的最终答复，以及决定发送哪些气泡。
     """
 
@@ -62,7 +62,7 @@ def recent_dialogue(messages, limit: int) -> list[dict[str, str]]:
 DECISION_PROMPT = """
 你负责判断阿梦如何处理用户来信。
 下面的对话按时间排列，最后一条是用户刚发来的消息。
-消息开头的时间以及 [web]、[wechat] 标记由程序添加，表示时间和来信来源。
+消息开头的时间以及 [web]、[wechat]、[qq] 标记由程序添加，表示时间和来信来源。
 不同通道来源属于同一位用户，请结合整段对话判断。
 只输出 reply_mode。
 
@@ -95,7 +95,7 @@ class ReplyPolicy(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     def before_agent(self, state: ChatState, runtime: Runtime):
         """在正式回答前判定本轮的回复方式，纯静默时提前结束。"""
-        # Web 请求直接作答，只有微信来信需要分类以决定回复、收尾或静默。
+        # Web 直接作答。微信和本人 QQ 私聊根据同一份近期对话判断是否回应。
         if runtime.context.channel == "web":
             return {"reply_mode": "reply"}
 
