@@ -1,15 +1,13 @@
 import asyncio
-import base64
 from functools import partial
-from io import BytesIO
 from logging import Logger
 
 import qrcode
 from aiohttp import ClientConnectorError, ConnectionTimeoutError
-from PIL import Image
 from wechatbot import ApiError, IncomingMessage, NoContextError, WeChatBot
 
 from app_log import configure_logging, log_error
+from channels.images import image_content_block
 from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
@@ -40,15 +38,7 @@ async def build_image_content(
             else:
                 raise ValueError("缺少微信媒体引用")
 
-            # 微信返回的是字节，从文件内容识别格式，避免把 PNG 等图片误标为 JPEG。
-            with Image.open(BytesIO(data)) as picture:
-                mime = Image.MIME.get(picture.format or "")
-
-            if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
-                raise ValueError("不支持的图片格式")
-
-            encoded = base64.b64encode(data).decode("ascii")
-
+            image_block = image_content_block(data)
         except Exception as exc:
             # 保留配文和其他成功的图片，并告诉模型具体哪一张没有读到。
             log_error(logger, f"微信第 {number} 张图片读取失败", exc)
@@ -56,11 +46,7 @@ async def build_image_content(
             continue
 
         parts.append({"type": "text", "text": f"\n[第 {number} 张图片]"})
-        # 将图片字节内嵌为数据 URL，使模型能读取内容而无需访问微信媒体地址。
-        parts.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{encoded}"},
-        })
+        parts.append(image_block)
 
     return parts
 
@@ -91,13 +77,13 @@ async def reply_to_message(
 
     try:
         # 一轮从准备图文持续到最后一个气泡发完，Web 来信在同一把会话锁上排队。
-        async with runtime.turn():
+        async with runtime.turn() as reply:
             query = (
                 await build_image_content(msg, bot, text, logger)
                 if msg.images
                 else text
             )
-            parts = await runtime.reply(query, channel="wechat")
+            parts = await reply(query, channel="wechat")
             for index, part in enumerate(parts):
                 if index:
                     await asyncio.sleep(0.8)

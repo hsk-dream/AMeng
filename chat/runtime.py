@@ -47,14 +47,14 @@ class ChatRuntime:
         self._outbound = OutboundChannels()
 
     @asynccontextmanager
-    async def turn(self) -> AsyncGenerator[None, None]:
-        """串行处理整轮聊天或主动投递，保持平台发送和共享历史的顺序。"""
+    async def turn(self):
+        """持锁到本轮投递结束，聊天入口在上下文内用 reply 生成答复并发完气泡。"""
         async with self._turn_lock:
             if self._closing:
                 raise ChatStopping("阿梦正在关闭")
-            yield
+            yield self._reply
 
-    async def reply(
+    async def _reply(
         self,
         query: str | list[str | dict],
         *,

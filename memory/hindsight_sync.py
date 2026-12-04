@@ -107,30 +107,45 @@ def _error_summary(action, error):
     return f"{action}：{type(error).__name__}{suffix}"
 
 
-def _report_unregistered(conn, output_root, export_day):
-    """孤立 TXT 只报告文件名；所有会话共用目录与轮次，须对照全会话成功清单。"""
-    logger = logging.getLogger("ameng.dream")
+def _scan_export_files(output_root, export_day):
+    """在取得归档库写锁前收集本轮看到的 TXT，是否已登记要等导出事务完成后再判断。"""
+    candidates = []
     try:
         if not output_root.is_dir():
-            return
-        known = set()
-        for log in conn.execute("""
-            SELECT output_dir, files_json FROM chunk_export_logs
-            WHERE (? IS NULL OR export_day = ?)
-        """, (export_day, export_day)):
-            if Path(log["output_dir"]).resolve().parent == output_root:
-                known.update(Path(item["path"]).resolve() for item in json.loads(log["files_json"]))
+            return candidates
         for directory in sorted(output_root.iterdir()):
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", directory.name):
                 continue
             if export_day is not None and directory.name != export_day:
                 continue
             if directory.is_dir() and directory.resolve().parent == output_root:
-                for path in sorted(directory.glob("*.txt")):
-                    if path.is_file() and path.resolve() not in known:
-                        logger.warning("跳过未登记的导出 TXT：%s/%s", directory.name, path.name)
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-        # 目录扫描仅用于提示；目录移动、损坏清单等问题不能阻止已冻结请求恢复。
+                candidates.extend(path for path in sorted(directory.glob("*.txt")) if path.is_file())
+    except (OSError, RuntimeError, ValueError) as error:
+        logger = logging.getLogger("ameng.dream")
+        logger.warning("%s", _error_summary("无法完整扫描导出 TXT", error))
+    return candidates
+
+
+def _report_unregistered(conn, candidates, output_root, export_day):
+    """对照同一目录和日期内所有会话的成功清单，仅提示扫描时发现的未登记文件。"""
+    if not candidates:
+        return
+    logger = logging.getLogger("ameng.dream")
+    try:
+        known = set()
+        # 先读完成功清单，随后解析路径和打印提示时也无需持有 SQLite 读锁。
+        logs = conn.execute("""
+            SELECT output_dir, files_json FROM chunk_export_logs
+            WHERE (? IS NULL OR export_day = ?)
+        """, (export_day, export_day)).fetchall()
+        for log in logs:
+            if Path(log["output_dir"]).resolve().parent == output_root:
+                known.update(Path(item["path"]).resolve() for item in json.loads(log["files_json"]))
+        for path in candidates:
+            if path.resolve() not in known:
+                logger.warning("跳过未登记的导出 TXT：%s/%s", path.parent.name, path.name)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+        # 这里只生成诊断日志，核对失败不能覆盖请求准备结果。
         logger.warning("%s", _error_summary("无法完整检查未登记的导出 TXT", error))
 
 
@@ -140,76 +155,85 @@ def prepare_requests(conn, config, export_day=None):
     if config.max_chars is None or config.max_chars <= 0:
         raise _PreparationError("MAX_CHUNK_CHARS 必须大于零。")
     output_root = Path(config.output_root).resolve()
+    candidates = _scan_export_files(output_root, export_day)
+    # 导出器在同一把写锁内先发布 TXT 再登记；取得锁时，扫描中看到的在途导出已提交或回滚。
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        with conn:
+            return _prepare_export_windows(conn, config, output_root, export_day)
+    finally:
+        # 请求查重和写入已结束事务，此时才能按最新成功清单报告孤立文件。
+        _report_unregistered(conn, candidates, output_root, export_day)
+
+
+def _prepare_export_windows(conn, config, output_root, export_day):
+    """调用方已持有写锁，将尚未准备的导出窗口各自分块并登记到当前事务。"""
     server_url = config.server_url.rstrip("/")
     prepared_count = 0
-    with conn:
-        # 先占写锁再查重；一个窗口的全部分片同时可见，失败则整轮回滚。
-        conn.execute("BEGIN IMMEDIATE")
-        _report_unregistered(conn, output_root, export_day)
-        # Hindsight 的文档名由整个 bank 共享，同一服务/库的其他会话及旧输出目录也占用名称。
-        document_owners = dict(conn.execute("""
-            SELECT document_id, export_id FROM hindsight_upload_logs
-            WHERE server_url = ? AND bank_id = ?
-        """, (server_url, config.bank_id)))
-        exports = conn.execute("""
-            SELECT e.* FROM chunk_export_logs AS e
-            WHERE e.thread_id = ? AND (? IS NULL OR e.export_day = ?)
-              AND NOT EXISTS (
-                SELECT 1 FROM hindsight_upload_logs AS u
-                WHERE u.server_url = ? AND u.bank_id = ? AND u.export_id = e.export_id
-              )
-            ORDER BY e.export_id
-        """, (config.checkpoint_thread_id, export_day, export_day, server_url, config.bank_id))
-        for log in exports:
-            day_dir = Path(log["output_dir"]).resolve()
-            if day_dir.parent != output_root:
-                continue
-            export_id = log["export_id"]
-            paths = [Path(item["path"]).resolve() for item in json.loads(log["files_json"])]
-            if not paths or any(path.parent != day_dir or path.suffix.lower() != ".txt"
-                                or not path.is_file() for path in paths):
-                raise _PreparationError(f"导出记录 {export_id} 的来源 TXT 缺失或清单无效。")
+    # Hindsight 的文档名由整个 bank 共享，同一服务/库的其他会话及旧输出目录也占用名称。
+    document_owners = dict(conn.execute("""
+        SELECT document_id, export_id FROM hindsight_upload_logs
+        WHERE server_url = ? AND bank_id = ?
+    """, (server_url, config.bank_id)))
+    exports = conn.execute("""
+        SELECT e.* FROM chunk_export_logs AS e
+        WHERE e.thread_id = ? AND (? IS NULL OR e.export_day = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM hindsight_upload_logs AS u
+            WHERE u.server_url = ? AND u.bank_id = ? AND u.export_id = e.export_id
+          )
+        ORDER BY e.export_id
+    """, (config.checkpoint_thread_id, export_day, export_day, server_url, config.bank_id))
+    for log in exports:
+        day_dir = Path(log["output_dir"]).resolve()
+        if day_dir.parent != output_root:
+            continue
+        export_id = log["export_id"]
+        paths = [Path(item["path"]).resolve() for item in json.loads(log["files_json"])]
+        if not paths or any(path.parent != day_dir or path.suffix.lower() != ".txt"
+                            or not path.is_file() for path in paths):
+            raise _PreparationError(f"导出记录 {export_id} 的来源 TXT 缺失或清单无效。")
 
-            # TXT 是整批快照，入库正文则从同一成功窗口的新增 seq 重新组织，避免重复提取。
-            messages = conn.execute("""
-                SELECT seq, batch_no, message_type, text_content FROM archive_messages
-                WHERE thread_id = ? AND seq BETWEEN ? AND ? ORDER BY seq
-            """, (config.checkpoint_thread_id, log["new_start_seq"], log["new_end_seq"])).fetchall()
-            if len(messages) != log["new_message_count"]:
-                raise _PreparationError(f"导出记录 {export_id} 的新增消息范围与归档不一致。")
-            batches = []
-            for message in messages:
-                if not batches or batches[-1]["batch_no"] != message["batch_no"]:
-                    batches.append({"batch_no": message["batch_no"], "messages": []})
-                batches[-1]["messages"].append(message)
-            chunks, _, _ = build_chunks(batches, config.max_chars)
-            source_files = json.dumps([str(path) for path in paths], ensure_ascii=False)
-            for index, chunk in enumerate(chunks, start=1):
-                # 分块时已计算精确来源，直接复用，避免为每片重新格式化整批消息。
-                sequences = chunk["message_seqs"]
-                content = chunk["text"]
-                # 文档 ID 标识来源导出轮次的入库分片；单独分配操作 UUID 用于中断恢复。
-                document_id = f"{log['export_day']}_{log['round_no']:03d}_c_{index:04d}"
-                if document_id in document_owners:
-                    raise _PreparationError(
-                        f"导出记录 {export_id} 的文档 ID 与目标库的导出记录 {document_owners[document_id]} 冲突。"
-                    )
-                document_owners[document_id] = export_id
-                created_at = now_text()
-                conn.execute("""
-                    INSERT INTO hindsight_upload_logs (
-                        server_url, bank_id, thread_id, export_id, chunk_no,
-                        new_start_seq, new_end_seq, message_seqs_json, source_files_json,
-                        content, context, content_sha256, max_chunk_chars, document_id,
-                        operation_id, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?)
-                """, (
-                    server_url, config.bank_id, config.checkpoint_thread_id, export_id, index,
-                    min(sequences), max(sequences), json.dumps(sequences), source_files,
-                    content, CHAT_CONTEXT, hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                    config.max_chars, document_id, str(uuid.uuid4()), created_at, created_at,
-                ))
-                prepared_count += 1
+        # TXT 是整批快照，入库正文则从同一成功窗口的新增 seq 重新组织，避免重复提取。
+        messages = conn.execute("""
+            SELECT seq, batch_no, message_type, text_content FROM archive_messages
+            WHERE thread_id = ? AND seq BETWEEN ? AND ? ORDER BY seq
+        """, (config.checkpoint_thread_id, log["new_start_seq"], log["new_end_seq"])).fetchall()
+        if len(messages) != log["new_message_count"]:
+            raise _PreparationError(f"导出记录 {export_id} 的新增消息范围与归档不一致。")
+        batches = []
+        for message in messages:
+            if not batches or batches[-1]["batch_no"] != message["batch_no"]:
+                batches.append({"batch_no": message["batch_no"], "messages": []})
+            batches[-1]["messages"].append(message)
+        chunks, _, _ = build_chunks(batches, config.max_chars)
+        source_files = json.dumps([str(path) for path in paths], ensure_ascii=False)
+        for index, chunk in enumerate(chunks, start=1):
+            # 分块时已计算精确来源，直接复用，避免为每片重新格式化整批消息。
+            sequences = chunk["message_seqs"]
+            content = chunk["text"]
+            # 文档 ID 标识来源导出轮次的入库分片；单独分配操作 UUID 用于中断恢复。
+            document_id = f"{log['export_day']}_{log['round_no']:03d}_c_{index:04d}"
+            if document_id in document_owners:
+                raise _PreparationError(
+                    f"导出记录 {export_id} 的文档 ID 与目标库的导出记录 {document_owners[document_id]} 冲突。"
+                )
+            document_owners[document_id] = export_id
+            created_at = now_text()
+            conn.execute("""
+                INSERT INTO hindsight_upload_logs (
+                    server_url, bank_id, thread_id, export_id, chunk_no,
+                    new_start_seq, new_end_seq, message_seqs_json, source_files_json,
+                    content, context, content_sha256, max_chunk_chars, document_id,
+                    operation_id, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?)
+            """, (
+                server_url, config.bank_id, config.checkpoint_thread_id, export_id, index,
+                min(sequences), max(sequences), json.dumps(sequences), source_files,
+                content, CHAT_CONTEXT, hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                config.max_chars, document_id, str(uuid.uuid4()), created_at, created_at,
+            ))
+            prepared_count += 1
     return prepared_count
 
 

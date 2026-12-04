@@ -4,19 +4,23 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
+from logging import Logger
 
 import aiohttp
 import httpx
-from qqbot_agent_sdk import EventParser, InboundEvent, QQApiClient, QQWebSocket, WSCallbacks
+from qqbot_agent_sdk import EventParser, InboundEvent, MessageAttachment, QQApiClient, QQWebSocket, WSCallbacks
 from qqbot_agent_sdk.constants import MAX_MESSAGE_LENGTH
 
 from app_log import configure_logging, log_error
+from channels.images import image_content_block
 from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
 
 # SDK 将 HTTP 错误包装成 RuntimeError，保留本次文本发送的响应以读取结构化错误码。
 _send_responses: ContextVar[list[httpx.Response] | None] = ContextVar("qq_send_responses", default=None)
+_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+_IMAGE_TIMEOUT_SECONDS = 15
 # 取自 QQ 开放平台「发送单聊消息」接口的错误码表，正文与收件人标识无需进入诊断信息。
 _REFUSALS = {
     40034100: "QQ 主动消息已达到频率限制。",
@@ -91,10 +95,67 @@ async def send_owner_text(api: QQApiClient, owner_openid: str, text: str) -> Non
         raise RuntimeError("QQ 未返回消息 ID，无法确认投递结果。")
 
 
+def _image_attachments(event: InboundEvent) -> list[MessageAttachment]:
+    """按平台给出的顺序选出图片附件；正文中的链接仍作为普通文字。"""
+    # QQ 附件可以标为 image/jpeg 或只标为 image，具体格式由下载后的文件内容决定。
+    return [item for item in event.attachments if item.content_type.strip().lower().partition("/")[0] == "image"]
+
+
+async def _download_image(media: httpx.AsyncClient, attachment: MessageAttachment) -> bytes:
+    """只从 QQ 图片 CDN 下载附件，同时限制整次下载的时间和实际读取量。"""
+    url = httpx.URL(attachment.resolved_url)
+    trusted_host = (
+        url.host in {"multimedia.nt.qq.com.cn", "multimedia.nt.qq.com", "qpic.cn", "ugcimg.cn"}
+        or url.host.endswith((".qpic.cn", ".ugcimg.cn"))
+    )
+    if not trusted_host or url.scheme != "https" or url.userinfo or url.port not in (None, 443):
+        raise ValueError("无效的 QQ 图片下载地址")
+    if attachment.size > _MAX_IMAGE_BYTES:
+        raise ValueError("QQ 图片超过大小上限")
+
+    data = bytearray()
+    async with asyncio.timeout(_IMAGE_TIMEOUT_SECONDS):
+        # 禁止跳转到其他地址。图片已经压缩，要求原始响应以便按实际字节数计量。
+        async with media.stream(
+            "GET", url, follow_redirects=False, headers={"Accept-Encoding": "identity"},
+        ) as response:
+            response.raise_for_status()
+            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise ValueError("QQ 图片响应使用了不支持的传输编码")
+            if int(response.headers.get("Content-Length", "0")) > _MAX_IMAGE_BYTES:
+                raise ValueError("QQ 图片超过大小上限")
+            # CDN 可能没有提供文件长度，逐块检查后再加入缓冲区。
+            async for chunk in response.aiter_bytes(64 * 1024):
+                if len(data) + len(chunk) > _MAX_IMAGE_BYTES:
+                    raise ValueError("QQ 图片超过大小上限")
+                data.extend(chunk)
+    return bytes(data)
+
+
+async def _build_image_content(
+    media: httpx.AsyncClient, images: list[MessageAttachment], caption: str, logger: Logger,
+) -> list[str | dict]:
+    """保留配文及每张图片的位置，单个附件失败时让阿梦知道缺的是哪一张。"""
+    parts: list[str | dict] = [
+        {"type": "text", "text": f"[用户发来 {len(images)} 张图片]\n{caption}".rstrip()}
+    ]
+    for number, attachment in enumerate(images, start=1):
+        try:
+            block = image_content_block(await _download_image(media, attachment))
+        except Exception as exc:
+            # 下载和格式校验都可能失败；日志不包含带签名的媒体地址，后续附件继续处理。
+            log_error(logger, f"QQ 第 {number} 张图片读取失败", exc)
+            parts.append({"type": "text", "text": f"\n[第 {number} 张图片未能读取]"})
+            continue
+        parts.append({"type": "text", "text": f"\n[第 {number} 张图片]"})
+        parts.append(block)
+    return parts
+
+
 async def qq_messages(
     api: QQApiClient, *, accept_private_message: Callable[[InboundEvent], bool],
 ) -> AsyncGenerator[InboundEvent, None]:
-    """监听 QQ 网关，只有调用方选中的私聊文字会进入队列。"""
+    """监听 QQ 网关，只有调用方选中的私聊文字或图片会进入队列。"""
     logger = configure_logging("qq")
     inbox: asyncio.Queue[InboundEvent | None] = asyncio.Queue()
     session: tuple[str | None, int | None] = (None, None)
@@ -110,9 +171,10 @@ async def qq_messages(
             logger.info("检测到 QQ 群聊消息，已跳过。")
         elif kind == "C2C_MESSAGE_CREATE":
             event = EventParser.parse(kind, data)
-            # 先识别发件人，其他账号即使只发图片也能触发提醒；只有文字才进入聊天队列。
-            if event and event.message_id and accept_private_message(event) and event.content:
-                inbox.put_nowait(event)
+            # 先识别发件人，确保访客纯图也能触发提醒，且不会下载其附件。
+            if event and event.message_id and accept_private_message(event):
+                if event.content or _image_attachments(event):
+                    inbox.put_nowait(event)
 
     def on_fatal_error(code: str, _detail: str) -> None:
         logger.error("QQ 网关停止 | 错误码=%s", code)
@@ -142,13 +204,21 @@ async def qq_messages(
             await gateway.stop()
 
 
-async def _reply_to_owner(runtime: ChatRuntime, api: QQApiClient, owner_openid: str, text: str) -> None:
+async def _reply_to_owner(
+    runtime: ChatRuntime, api: QQApiClient, owner_openid: str, event: InboundEvent, *, media: httpx.AsyncClient,
+) -> None:
     """将已核对身份的私聊交给共享会话，回复只发往绑定的 QQ 账号。"""
     logger = configure_logging("qq")
-    logger.info("QQ 私聊收到\n%s", text)
+    images = _image_attachments(event)
+    logger.info("QQ 私聊收到 | 图片数=%d\n%s", len(images), event.content)
 
-    async with runtime.turn():
-        parts = await runtime.reply(text, channel="qq")
+    async with runtime.turn() as reply:
+        query = (
+            await _build_image_content(media, images, event.content, logger)
+            if images
+            else event.content
+        )
+        parts = await reply(query, channel="qq")
         # 限制一轮连续发出的气泡数量，超出的段落合并到最后一个气泡。
         limit = 4
         if len(parts) > limit:
@@ -158,9 +228,9 @@ async def _reply_to_owner(runtime: ChatRuntime, api: QQApiClient, owner_openid: 
             if number > 1:
                 await asyncio.sleep(0.8)
             # SDK 的长度限制也适用于日志；只有平台确认这个气泡后才继续下一条。
-            reply = part[:MAX_MESSAGE_LENGTH]
-            await send_owner_text(api, owner_openid, reply)
-            logger.info("QQ 私聊发出 | 气泡=%d/%d\n%s", number, len(parts), reply)
+            bubble = part[:MAX_MESSAGE_LENGTH]
+            await send_owner_text(api, owner_openid, bubble)
+            logger.info("QQ 私聊发出 | 气泡=%d/%d\n%s", number, len(parts), bubble)
 
 
 async def listen_qq(runtime: ChatRuntime, api: QQApiClient, owner_openid: str) -> None:
@@ -176,10 +246,11 @@ async def listen_qq(runtime: ChatRuntime, api: QQApiClient, owner_openid: str) -
 
     incoming = qq_messages(api, accept_private_message=accept_owner_message)
     try:
-        async with aclosing(incoming) as messages:
+        # CDN 请求单独复用连接，避免给图片服务器发送 QQ Bot 的 API 凭证。
+        async with httpx.AsyncClient(timeout=_IMAGE_TIMEOUT_SECONDS) as media, aclosing(incoming) as messages:
             async for event in messages:
                 try:
-                    await _reply_to_owner(runtime, api, owner_openid, event.content)
+                    await _reply_to_owner(runtime, api, owner_openid, event, media=media)
                 except ChatStopping:
                     return
                 except NotSent as exc:
