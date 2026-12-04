@@ -1,13 +1,16 @@
 import asyncio
 import base64
+from functools import partial
 from io import BytesIO
 from logging import Logger
 
 import qrcode
+from aiohttp import ClientConnectorError, ConnectionTimeoutError
 from PIL import Image
-from wechatbot import IncomingMessage, WeChatBot
+from wechatbot import ApiError, IncomingMessage, NoContextError, WeChatBot
 
 from app_log import configure_logging, log_error
+from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
 
@@ -111,6 +114,30 @@ async def reply_to_message(
         return
 
 
+async def send_owner_text(bot: WeChatBot, owner: str, text: str) -> None:
+    """给登录时核验的本人发一条消息，明确未发送时才允许换通道。"""
+    # SDK 自动重登可能更换账号，每次发送前重新核对凭据。
+    creds = bot.get_credentials()
+    if not owner or creds is None or creds.user_id != owner:
+        raise NotSent("微信未以原本人账号登录。")
+
+    try:
+        await bot.send(owner, text)
+    except NoContextError as exc:
+        raise NotSent("微信缺少本人会话上下文，请先从本人微信给阿梦发一条消息。") from exc
+    except (ClientConnectorError, ConnectionTimeoutError) as exc:
+        # 建立连接失败时还没有提交消息，可以改投；读取响应超时由上层标为未知。
+        raise NotSent("未能连接微信，消息尚未发送。") from exc
+    except ApiError as exc:
+        # SDK 同时用 ApiError 表示平台拒绝与网关故障；后者可能发生在平台收信之后。
+        if 200 <= exc.http_status < 300 and exc.errcode:
+            raise NotSent(f"微信拒绝发送（错误码 {exc.errcode}）。") from exc
+        # 未知状态（如代理报告的请求中断）无法证明未投递，只接受明确的客户端拒绝。
+        if exc.http_status in {400, 401, 403, 404, 405, 413, 415, 422, 429}:
+            raise NotSent(f"微信拒绝发送（HTTP {exc.http_status}）。") from exc
+        raise
+
+
 async def run_wechat(runtime: ChatRuntime) -> None:
     """登录并监听本人的微信来信，退出时释放 SDK。"""
     logger = configure_logging("wechat")
@@ -132,7 +159,9 @@ async def run_wechat(runtime: ChatRuntime) -> None:
                 return
             await reply_to_message(msg, bot, runtime, logger)
 
-        await bot.start()
+        # 启动收信时开放主动发送，退出绑定、等在途发送结束后才释放客户端。
+        async with runtime.bind_sender("wechat", partial(send_owner_text, bot, owner)):
+            await bot.start()
     finally:
         # FastAPI 负责在当前回合结束后取消任务；登录失败时也在这里清理。
         bot.stop()

@@ -7,7 +7,7 @@ from contextlib import aclosing
 
 from dotenv import load_dotenv
 
-from channels.qq import qq_messages
+from channels.qq import qq_client, qq_messages
 
 
 async def show_identity(app_id: str, app_secret: str) -> None:
@@ -15,11 +15,11 @@ async def show_identity(app_id: str, app_secret: str) -> None:
     command = secrets.token_hex(5)
     print(f"等终端显示“QQ 网关已就绪”后，私聊机器人发送 {command}", flush=True)
     # 首次绑定时还没有主人的 OpenID，独立查询命令只接收带本次口令的私聊。
-    incoming = qq_messages(
-        app_id, app_secret, accept_private_message=lambda event: event.content == command,
-    )
-    async with aclosing(incoming) as messages:
-        async for _, event in messages:
+    async with (
+        qq_client(app_id, app_secret) as api,
+        aclosing(qq_messages(api, accept_private_message=lambda event: event.content == command)) as messages,
+    ):
+        async for event in messages:
             print(f"user_openid={event.user_id}", flush=True)
             return
 

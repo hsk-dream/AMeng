@@ -8,7 +8,8 @@ from typing import Literal
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain.chat_models import init_chat_model
-from langchain.messages import HumanMessage
+from langchain.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
@@ -43,7 +44,7 @@ SYSTEM_PROMPT_TEMPLATE = """{base_prompt}
 用户消息格式为 [年-月-日 时:分][通道名称]: 正文。
 [web] 表示 Web，[wechat] 表示微信，[qq] 表示 QQ。
 不同通道属于同一位用户，共享同一段聊天历史。切换通道不表示更换用户。
-用户消息的时间是程序处理来信时的北京时间。
+用户消息的时间是程序处理来信时的北京时间。历史中带相同前缀的阿梦消息，是你已主动发出的正文，前缀表示确认发送的北京时间和实际通道。
 理解“今天、昨天、明天”时，以对应消息的时间为准。
 回复时只输出正文，不自行添加时间和通道前缀。
 用户询问现在几点、今天几号或星期几时，先调用 get_beijing_time，再根据结果回答。
@@ -97,6 +98,10 @@ class AMeng:
         """启动时加载当前用户的资料，整个服务运行期间共用这个实例。"""
         self.profile = UserProfile(user_id=user_id)
         self.profile.load_from_store(store)
+        # 三端来信和已经送出的主动消息都写入本人的同一份检查点。
+        self._chat_config: RunnableConfig = {
+            "configurable": {"thread_id": make_checkpoint_thread_id(user_id)}
+        }
 
         model = init_chat_model(
             model=os.getenv("DEEPSEEK_MODEL", "").strip(),
@@ -136,6 +141,15 @@ class AMeng:
         """返回当前内存资料的 JSON 字段，供 Web 查询；生日使用 YYYY-MM-DD 格式。"""
         return {"user_id": self.profile.user_id, **self.profile.saved_fields()}
 
+    def record_outbound(self, text: str, *, channel: Literal["wechat", "qq"]) -> None:
+        """在回合锁内，将平台已确认发出的正文直接追加到本人的共享历史。"""
+        confirmed_at = datetime.now(timezone(timedelta(hours=8)))
+        message = AIMessage(content=f"[{confirmed_at:%Y-%m-%d %H:%M}][{channel}]: {text}")
+        # 以最后一个节点追加阿梦已经发出的消息，即使上一轮中断也按已结束处理。
+        self.agent.update_state(
+            self._chat_config, {"messages": [message]}, as_node=f"{ReplyPolicy.__name__}.after_agent"
+        )
+
     def chat(
         self,
         query: str | list[str | dict],
@@ -156,7 +170,7 @@ class AMeng:
         # 微信和 QQ 已在入口核对身份，三个通道共用本人的私聊历史和资料。
         state = self.agent.invoke(
             {"messages": [HumanMessage(content=query)]},
-            config={"configurable": {"thread_id": make_checkpoint_thread_id(self.profile.user_id)}},
+            config=self._chat_config,
             context=AgentContext(channel=channel, profile=self.profile),
         )
 

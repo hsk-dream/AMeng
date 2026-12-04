@@ -2,7 +2,8 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
+from contextvars import ContextVar
 
 import aiohttp
 import httpx
@@ -10,15 +11,91 @@ from qqbot_agent_sdk import EventParser, InboundEvent, QQApiClient, QQWebSocket,
 from qqbot_agent_sdk.constants import MAX_MESSAGE_LENGTH
 
 from app_log import configure_logging, log_error
+from channels.outbound import NotSent
 from chat.runtime import ChatRuntime, ChatStopping
 
 
+# SDK 将 HTTP 错误包装成 RuntimeError，保留本次文本发送的响应以读取结构化错误码。
+_send_responses: ContextVar[list[httpx.Response] | None] = ContextVar("qq_send_responses", default=None)
+# 取自 QQ 开放平台「发送单聊消息」接口的错误码表，正文与收件人标识无需进入诊断信息。
+_REFUSALS = {
+    40034100: "QQ 主动消息已达到频率限制。",
+    40034105: "QQ 机器人缺少主动消息权限。",
+    40054004: "绑定账号与 QQ 机器人尚未建立好友关系。",
+    40054013: "绑定账号已拒收 QQ 机器人消息。",
+}
+
+
+async def _capture_send_response(response: httpx.Response) -> None:
+    responses = _send_responses.get()
+    if responses is not None:
+        responses.append(response)
+
+
+@asynccontextmanager
+async def qq_client(app_id: str, app_secret: str) -> AsyncGenerator[QQApiClient, None]:
+    """主动投递和网关监听共用一个 HTTP 客户端及其鉴权缓存。"""
+    api = QQApiClient(app_id=app_id, client_secret=app_secret)
+    async with httpx.AsyncClient(event_hooks={"response": [_capture_send_response]}) as http:
+        api.setup(http)
+        yield api
+
+
+def _qq_send_refusal(exc: Exception, responses: list[httpx.Response]) -> str | None:
+    """只报告能确认未投递的失败；服务端异常、请求超时和冲突的结果仍待确认。"""
+    if not responses:
+        # SDK 可能多次包装网络异常；连接/连接池失败时正文尚未提交。
+        cause: BaseException | None = exc
+        while cause is not None:
+            if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                return "QQ 连接未建立，消息未发出。"
+            cause = cause.__cause__
+        return None
+    response = responses[-1]
+    status = response.status_code
+    # 499 等中间代理状态只表明连接中断，只有明确的客户端请求错误才报告未发出。
+    if status not in {400, 401, 403, 404, 405, 413, 415, 422, 429}:
+        return None
+    try:
+        error = response.json()
+    except (ValueError, httpx.ResponseNotRead):
+        error = {}
+    code = error.get("code") if isinstance(error, dict) else None
+    return _REFUSALS.get(code, f"QQ 拒绝本次主动发送（HTTP {status}）。")
+
+
+async def send_owner_text(api: QQApiClient, owner_openid: str, text: str) -> None:
+    """给绑定账号发送一条文本。聊天气泡和主动消息共用单次提交及回执判断。"""
+    try:
+        await api.ensure_token()
+    except Exception as exc:
+        # 凭证获取失败发生在消息 POST 之前，此时可以确定正文未提交。
+        raise NotSent("QQ 获取访问凭证失败。") from exc
+
+    responses: list[httpx.Response] = []
+    token = _send_responses.set(responses)
+    try:
+        # 读响应超时后 QQ 可能已经收件，SDK 在此只允许尝试一次。
+        receipt = await api.send_text("c2c", owner_openid, text, markdown=False, retries=1)
+    except Exception as exc:
+        reason = _qq_send_refusal(exc, responses)
+        if reason:
+            raise NotSent(reason) from exc
+        raise
+    finally:
+        _send_responses.reset(token)
+    if receipt.get("code") in _REFUSALS:
+        raise NotSent(_REFUSALS[receipt["code"]])
+    message_id = receipt.get("id")
+    if not isinstance(message_id, str) or not message_id.strip():
+        raise RuntimeError("QQ 未返回消息 ID，无法确认投递结果。")
+
+
 async def qq_messages(
-    app_id: str, app_secret: str, *, accept_private_message: Callable[[InboundEvent], bool],
-) -> AsyncGenerator[tuple[QQApiClient, InboundEvent], None]:
+    api: QQApiClient, *, accept_private_message: Callable[[InboundEvent], bool],
+) -> AsyncGenerator[InboundEvent, None]:
     """监听 QQ 网关，只有调用方选中的私聊文字会进入队列。"""
     logger = configure_logging("qq")
-    api = QQApiClient(app_id=app_id, client_secret=app_secret)
     inbox: asyncio.Queue[InboundEvent | None] = asyncio.Queue()
     session: tuple[str | None, int | None] = (None, None)
 
@@ -54,14 +131,13 @@ async def qq_messages(
         fail_pending=lambda _reason: None,
     )
     gateway = QQWebSocket(callbacks)
-    async with httpx.AsyncClient() as http, aiohttp.ClientSession(trust_env=True) as socket_client:
-        api.setup(http)
+    async with aiohttp.ClientSession(trust_env=True) as socket_client:
         try:
             # 收取网关帧和心跳独立于模型推理，首连失败也能把错误报告给启动入口。
             await gateway.open(await api.get_gateway_url(), socket_client)
             gateway.start_listeners()
             while (event := await inbox.get()) is not None:
-                yield api, event
+                yield event
         finally:
             await gateway.stop()
 
@@ -81,14 +157,14 @@ async def _reply_to_owner(runtime: ChatRuntime, api: QQApiClient, owner_openid: 
         for number, part in enumerate(parts, start=1):
             if number > 1:
                 await asyncio.sleep(0.8)
-            # 省略 reply_to，让 SDK 按普通消息发送气泡，QQ 客户端不会展示原文引用。
+            # SDK 的长度限制也适用于日志；只有平台确认这个气泡后才继续下一条。
             reply = part[:MAX_MESSAGE_LENGTH]
-            await api.send_text("c2c", owner_openid, reply, markdown=False)
+            await send_owner_text(api, owner_openid, reply)
             logger.info("QQ 私聊发出 | 气泡=%d/%d\n%s", number, len(parts), reply)
 
 
-async def run_qq(runtime: ChatRuntime, app_id: str, app_secret: str, owner_openid: str) -> None:
-    """只接收绑定账号的私聊；对照 QQ 提供的发件人标识，在记录正文前完成筛选。"""
+async def listen_qq(runtime: ChatRuntime, api: QQApiClient, owner_openid: str) -> None:
+    """监听本人私聊。网关终止只影响收信，HTTP 客户端由服务持有。"""
     logger = configure_logging("qq")
 
     def accept_owner_message(event: InboundEvent) -> bool:
@@ -98,12 +174,17 @@ async def run_qq(runtime: ChatRuntime, app_id: str, app_secret: str, owner_openi
         logger.info("检测到未绑定账号的 QQ 私聊消息，已跳过。")
         return False
 
-    incoming = qq_messages(app_id, app_secret, accept_private_message=accept_owner_message)
-    async with aclosing(incoming) as messages:
-        async for api, event in messages:
-            try:
-                await _reply_to_owner(runtime, api, owner_openid, event.content)
-            except ChatStopping:
-                return
-            except Exception as exc:
-                log_error(logger, "QQ 消息处理失败", exc)
+    incoming = qq_messages(api, accept_private_message=accept_owner_message)
+    try:
+        async with aclosing(incoming) as messages:
+            async for event in messages:
+                try:
+                    await _reply_to_owner(runtime, api, owner_openid, event.content)
+                except ChatStopping:
+                    return
+                except NotSent as exc:
+                    logger.warning("QQ 私聊未发出 | %s", exc)
+                except Exception as exc:
+                    log_error(logger, "QQ 消息处理失败", exc)
+    except Exception as exc:
+        log_error(logger, "QQ 网关监听异常退出", exc)
