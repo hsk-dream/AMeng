@@ -7,6 +7,8 @@ from langchain.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
+from chat.prompts import DECISION_PROMPT
+
 logger = logging.getLogger("ameng.policy")
 
 # 决定如何处理当前这条信息。
@@ -57,22 +59,6 @@ def recent_dialogue(messages, limit: int) -> list[dict[str, str]]:
 
     recent.reverse()
     return recent
-
-
-DECISION_PROMPT = """
-你负责判断阿梦如何处理用户来信。
-下面的对话按时间排列，最后一条是用户刚发来的消息。
-用户消息开头的时间和通道标记表示来信的时间和来源。阿梦的主动消息也带标记，表示确认发送的时间和通道。
-不同通道来源属于同一位用户，请结合整段对话判断。
-只输出 reply_mode。
-
-reply_mode 按对话含义判断：
-- reply：对方在提问、求助、分享值得回应的事，或接下了阿梦刚才的提议。
-- close：对方要走了或事情说完了，回一句回应或道别很自然。
-- silent：对方明确说这条不用回，或双方已经收尾，这条只是礼貌附和，没有待办。
-- silent_task：对方明确交代了一件要做的事，同时表示不用回复。
-- 对方单独发来图片时，通常是在分享，按 reply 处理；配文明确说“不用回”时，继续按静默规则判断。
-"""
 
 
 class ReplyPolicy(AgentMiddleware):

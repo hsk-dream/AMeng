@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -81,13 +81,21 @@ class ChatRuntime:
         self._outbound.unavailable_reasons[channel] = reason
 
     @validate_call
-    async def send_to_owner(self, text: OutboundText, *, channel: OutboundChannel = "auto") -> SendResult:
+    async def send_to_owner(
+        self, text: OutboundText, *, channel: OutboundChannel = "auto",
+        before_send: Callable[[], Awaitable[bool]] | None = None,
+    ) -> SendResult:
         """按指定通道给本人发一个气泡，并将确认发出的消息记入共享会话。"""
         async with self.turn():
-            # 平台投递和历史写入占用同一个回合，调用方取消也要等在途操作收尾。
-            return await finish_in_flight(self._send_and_record(text, channel))
+            # 取消调用方也要等同一个回合中的发送授权、平台回执和历史写入一起收尾。
+            return await finish_in_flight(self._send_and_record(text, channel, before_send))
 
-    async def _send_and_record(self, text: str, channel: OutboundChannel) -> SendResult:
+    async def _send_and_record(
+        self, text: str, channel: OutboundChannel, before_send: Callable[[], Awaitable[bool]] | None,
+    ) -> SendResult:
+        # 等聊天让出回合时，用户仍能取消或修改提醒。仅在真正投递前登记发送权。
+        if before_send is not None and not await before_send():
+            return SendResult(status="not_sent", requested_channel=channel, detail="本次提醒已取消或修改。")
         result = await self._outbound.deliver(text, channel)
         if result.channel is None:
             return result

@@ -15,6 +15,7 @@ from channels.outbound import OutboundChannel, OutboundText, SendResult
 from chat.agent import AMeng
 from chat.runtime import ChatRuntime, ChatStopping
 from chat.user_profile import UserProfile
+from reminders import ReminderService
 
 
 @asynccontextmanager
@@ -26,6 +27,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = db_dir / os.getenv("AMENG_CHECKPOINT_DB_NAME")
     memory_path = db_dir / os.getenv("AMENG_MEMORY_DB_NAME")
+    reminders_path = db_dir / os.environ["AMENG_REMINDER_DB_NAME"]
+    user_id = os.environ["USER"]
 
     # Web、微信和已绑定的本人 QQ 私聊共用一个阿梦实例及同一份聊天历史。
     with (
@@ -33,10 +36,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         SqliteStore.from_conn_string(str(memory_path)) as store,
     ):
         store.setup()
-        ameng = AMeng(checkpointer=checkpointer, store=store, user_id=os.getenv("USER"))
+        reminders = ReminderService(reminders_path, user_id)
+        ameng = AMeng(checkpointer=checkpointer, store=store, user_id=user_id, reminders=reminders)
         runtime = ChatRuntime(ameng)
         app.state.runtime = runtime
-        async with open_channels(runtime):
+        app.state.reminders = reminders
+        # 先开放主动发送通道，退出时先等提醒的回执，再撤下通道。
+        async with open_channels(runtime), reminders.running(runtime):
             yield
 
 

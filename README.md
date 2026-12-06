@@ -35,6 +35,28 @@ python main.py
 
 服务启动时按 `.env` 的 `USER` 从 SQLite 加载一次个人资料。每位用户在 `("users", user_id)` 命名空间中使用一个 `profile` 键，字典中只保存已填写的字段。保存工具可以一次提交多项变更，写库成功后更新三个入口共用的资料实例。同一回合的独立工具可以并行执行。
 
+## 定时提醒
+
+在本人微信、QQ 私聊或 Web 说“一分钟后提醒我关窗”，阿梦会确认北京时间，到点生成提醒正文，按 `AMENG_OUTBOUND_CHANNEL_ORDER` 选择通道。也可以明确指定微信或 QQ。用 Postman 测试时，在 `POST /api/chat` 的 JSON 正文中发送 `{"message":"一分钟后通过 QQ 提醒我关窗"}`。
+
+聊天时可以直接说“明天早上八点”。阿梦会先查询北京时间，将这句话换算为具体的公历日期和钟点，再调用创建或修改工具。时间含糊、节日对应的公历日期不确定时，阿梦会向你确认。循环可以按日历（每天、每周选定星期几、每月、每年）或固定间隔安排。例如“每天早九点和晚八点提醒我喂猫”会创建两条提醒，“从明天下午两点起每半小时提醒我喝水，共三次”会创建一条提醒。还可以查询提醒、只把明晚那次推迟一小时、跳过某次或取消整条规则。生成提醒文案失败时使用事项原文，重启时同一条提醒错过多次只补最近一次。
+
+Python 调用方可以复用服务启动时的 `app.state.reminders`。创建和改期都通过 `when` 提交结构化规则。单次提醒使用 `once` 并填写完整的 `at`（如 `2030-12-04T08:00:00+08:00`），日历循环使用 `calendar`，固定间隔使用 `interval`。下例先创建每两天一次的提醒，再改成每周一、周四早上八点。
+
+```python
+reminders = app.state.reminders
+rule = reminders.create_reminder("浇花", when={"kind": "interval", "seconds": 172800})
+upcoming = reminders.list_reminders(kind="recurring", limit=1)
+rule = reminders.update_reminder(rule["id"], {"when": {"kind": "calendar", "weekdays": [1, 4], "hour": 8}})
+reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
+```
+
+省略 `occurrence_at` 时更新或取消整条规则。只调整下一次时，从查询结果取 `next_original_at` 定位该次，从 `next_scheduled_at` 读取用户当前约定的时间。`next_wake_at` 表示调度器下一次尝试投递的时间。例如原定 10:00、后改到 10:15，失败后安排 10:16 重试，此时“再推迟一小时”会改到 11:15。清单默认按 `next_wake_at` 从早到晚排列，也可传 `order_by="created_at"` 按创建时间从新到旧排列。
+
+跳过循环里的某一次会占用原计划的一次次数。最后一次被跳过后，已改期或等待重试的其他投递仍按各自的时间执行。三个变更方法都接受可选的 `request_id`，调用方重试同一次操作时传回相同的值，聊天工具会自动处理。
+
+服务将规则和执行记录保存在 SQLite 中。日历和固定间隔规则推算下一个原定时刻，再结合单次改期、跳过和投递重试，由 APScheduler 为每条规则预约下一次回调。提醒功能设计参考 [nonebot-plugin-remind](https://github.com/H-Elden/nonebot-plugin-remind)，许可见 [上游 MIT 许可](reminders/LICENSE.nonebot-plugin-remind)。
+
 ## 基础配置
 
 | 变量 | 用途 |
@@ -42,6 +64,7 @@ python main.py
 | `USER` | Web、微信、本人 QQ 私聊和离线归档共用的用户标识。 |
 | `AMENG_PROJECT_ROOT`、`AMENG_DB_DIR` | 项目根目录和聊天数据库目录。 |
 | `AMENG_CHECKPOINT_DB_NAME`、`AMENG_MEMORY_DB_NAME` | 分别保存聊天历史和长期个人资料的 SQLite 文件名。 |
+| `AMENG_REMINDER_DB_NAME` | 本人定时提醒的 SQLite 文件名，例如 `ameng_reminders.db`。 |
 | `MODEL_PROVIDER`、`DEEPSEEK_MODEL` | 聊天模型的供应商和模型名。 |
 | `DEEPSEEK_API_KEY`、`DEEPSEEK_API_BASE` | 聊天模型密钥和接口基础地址。 |
 | `TAVILY_API_KEY` | Tavily 联网搜索工具密钥。 |
