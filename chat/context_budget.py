@@ -2,11 +2,40 @@
 
 import json
 import os
+from dataclasses import dataclass
 
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from openai import BadRequestError
+
+
+DREAM_THRESHOLD_PERCENT = 80
+
+
+@dataclass(frozen=True)
+class InputBudget:
+    """一份输入的可用额度与估算用量；消息前缀累计值供超窗时选取压缩边界。"""
+
+    limit: int
+    used: int
+    fixed_tokens: int
+    message_totals: list[int]
+
+    @property
+    def message_count(self) -> int:
+        """前缀累计表以空前缀开始，其余每项对应一条消息。"""
+        return len(self.message_totals) - 1
+
+
+def estimate_input(model, messages, system, tools, *, output_tokens=None) -> InputBudget:
+    """按同一口径计算实际请求或已保存上下文的用量；调用方提供本次可见的提示、工具和消息。"""
+    fixed = 3 + tool_tokens(model, tools)
+    totals = [0]
+    for message in messages:
+        totals.append(totals[-1] + message_tokens(model, message))
+    used = fixed + totals[-1] + (message_tokens(model, system) if system else 0)
+    return InputBudget(input_token_limit(model, output_tokens=output_tokens), used, fixed, totals)
 
 
 def _profile(model) -> dict:

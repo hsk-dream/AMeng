@@ -203,7 +203,7 @@ class ReminderStore:
     def list_reminders(self, kind=None, order_by="next_wake_at", limit=None):
         if kind not in (None, "all", "once", "calendar", "interval", "recurring"):
             raise ValueError("未知的提醒类型")
-        if order_by not in ("next_wake_at", "created_at"):
+        if order_by not in ("next_wake_at", "next_scheduled_at", "created_at"):
             raise ValueError("未知的提醒排序方式")
         if limit is not None and (type(limit) is not int or limit <= 0):
             raise ValueError("条数必须是正整数")
@@ -221,7 +221,8 @@ class ReminderStore:
             if order_by == "created_at":
                 results.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
             else:
-                results.sort(key=lambda r: (r["next_wake_at"] is None, r["next_wake_at"], r["id"]))
+                # 两种时间均为统一的北京时间戳。正在投递且没有后续发生点的规则排在末尾。
+                results.sort(key=lambda r: (r[order_by] is None, r[order_by], r["id"]))
             return results[:limit]
 
     def _active_rules(self, db, reminder_ids=None):

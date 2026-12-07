@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import validate_call
 
 from app_log import configure_logging, log_error
+from chat.commands import find_command
 from channels.outbound import (
     DeliveryChannel, OutboundChannel, OutboundChannels, OutboundText, Sender, SendResult,
 )
@@ -82,7 +83,9 @@ class ChatRuntime:
         *,
         channel: ChatChannel,
     ) -> list[str]:
-        """收到文字或图文来信后，在工作线程调用同步聊天，返回按投递顺序排列的气泡。静默回合返回空列表。"""
+        """已登记的纯文本命令直接返回回执，图文和普通文字交给阿梦生成回复。"""
+        if isinstance(query, str) and (command := find_command(query)) is not None:
+            return [await finish_in_flight(command(self.ameng, self.dream))]
         return await finish_in_flight(asyncio.to_thread(self.ameng.chat, query, channel=channel))
 
     @asynccontextmanager

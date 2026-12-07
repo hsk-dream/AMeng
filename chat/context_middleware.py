@@ -4,32 +4,16 @@ import logging
 from collections.abc import Callable
 
 from langchain.agents.middleware import ModelRequest, ModelResponse, wrap_model_call
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from chat.context_budget import (
-    compact_json, input_token_limit, is_context_overflow, message_tokens, summary_output_limit,
-    text_tokens, tool_tokens,
+    DREAM_THRESHOLD_PERCENT, estimate_input, is_context_overflow, message_tokens, summary_output_limit, text_tokens,
 )
-from chat.prompts import DREAM_HISTORY_HEADER
+from chat.prompts import with_dream_summary
 from chat.summary import confirmed_turn_ends, summarize_messages
 
 
 logger = logging.getLogger("ameng.dream.context")
-
-
-def _with_summary(system: SystemMessage | None, summary: str) -> SystemMessage | None:
-    """将历史摘要追加到系统消息的副本，缺少系统消息时新建一条，摘要为空时直接返回原值。"""
-    if not summary:
-        return system
-    appended = DREAM_HISTORY_HEADER + compact_json(summary)
-    if system is None:
-        return SystemMessage(appended)
-    content = system.content
-    if isinstance(content, str):
-        content += appended
-    else:
-        content = [*content, {"type": "text", "text": appended}]
-    return system.model_copy(update={"content": content})
 
 
 def _notice(text: str) -> ModelResponse:
@@ -78,20 +62,15 @@ def guard_dream_context(request: ModelRequest, handler: Callable[[ModelRequest],
     messages = request.messages
     dream = getattr(request.runtime.context, "dream", None)
     previous = request.state.get("dream_summary", "")
-    system = _with_summary(request.system_message, previous)
+    system = with_dream_summary(request.system_message, previous)
     output = request.model_settings.get("max_completion_tokens") or request.model_settings.get("max_tokens")
-    limit = input_token_limit(model, output_tokens=output)
-    # 动态提示词、工具定义、工具结果及本轮原图都计入同一预算；回复引导符也占少量空间。
-    fixed = 3 + tool_tokens(model, request.tools)
-    totals = [0]
-    for msg in messages:
-        totals.append(totals[-1] + message_tokens(model, msg))
-    used = fixed + totals[-1] + (message_tokens(model, system) if system else 0)
-    notified = used * 5 >= limit * 4
+    budget = estimate_input(model, messages, system, request.tools, output_tokens=output)
+    limit, fixed, totals = budget.limit, budget.fixed_tokens, budget.message_totals
+    notified = budget.used * 100 >= limit * DREAM_THRESHOLD_PERCENT
     if notified and dream is not None:
         dream.request_dream()
     rejected = False
-    if used <= limit:
+    if budget.used <= limit:
         response = _send(request.override(system_message=system), handler)
         if response is not None:
             return response
@@ -100,7 +79,7 @@ def guard_dream_context(request: ModelRequest, handler: Callable[[ModelRequest],
             dream.request_dream()
 
     # 摘要也需要自己的标记和内容。先检查本轮是否单独就装不下，避免空等归档或徒劳调用摘要。
-    base = fixed + message_tokens(model, _with_summary(request.system_message, "x"))
+    base = fixed + message_tokens(model, with_dream_summary(request.system_message, "x"))
     current = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), 0)
     too_long = "这轮的文字、图片或工具结果超出了模型能读下的长度，请把内容分成几次发给我。"
     if (rejected and current == 0 and not previous) or fixed + totals[-1] - totals[current] + (
@@ -123,7 +102,7 @@ def guard_dream_context(request: ModelRequest, handler: Callable[[ModelRequest],
             if not cut:
                 return _notice("当前聊天窗口已满，较早的完整回合还没有足够的归档确认。请稍后再试，或把本轮内容分短一些。")
         summary = summarize_messages(model, messages[:cut], previous, max_summary_tokens=min(target, room))
-        system = _with_summary(request.system_message, summary)
+        system = with_dream_summary(request.system_message, summary)
         if fixed + totals[-1] - totals[cut] + message_tokens(model, system) > limit:
             raise ValueError("生成的摘要与近期原文合计超出窗口")
     except Exception as exc:

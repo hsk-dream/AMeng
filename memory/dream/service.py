@@ -6,9 +6,11 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -19,9 +21,20 @@ from chat.summary import DreamSummary, prepare_dream_summary
 from .coverage import confirmed_for_checkpoint, confirmed_for_request, has_backlog
 from memory.hindsight.upload import DreamPaused
 from .pipeline import run_memory
-from .progress import DreamProgress
+from .progress import DreamProgress, DreamRun, StageProgress
 
 BEIJING = timezone(timedelta(hours=8))
+
+
+@dataclass(frozen=True)
+class DreamStatus:
+    """最近完整 Dream 的持久进度，以及当前在线任务是否运行、排队或正为该轮整理摘要。"""
+
+    run: DreamRun | None
+    stages: dict[str, StageProgress]
+    running: bool
+    queued: bool
+    summarizing: bool
 
 
 class DreamService:
@@ -50,6 +63,7 @@ class DreamService:
         self._running_checkpoint_id: str | None = None
         self._local_archive_ready: asyncio.Future[bool] | None = None
         self._queued_checkpoint_id: str | None = None
+        self._summary_run_id: int | None = None
         self._activity_write: asyncio.Task[None] | None = None
         self._night_lock = asyncio.Lock()
         self._stop = asyncio.Event()
@@ -164,18 +178,42 @@ class DreamService:
         if loop is not None:
             loop.call_soon_threadsafe(self._request_on_loop)
 
-    def _request_on_loop(self) -> asyncio.Future[bool] | None:
+    def start_manual_dream(self) -> Literal["offline", "empty", "queued", "running", "started"]:
+        """在事件循环中受理手动 Dream，立即返回调度结果；后台负责续办、归档和写回摘要。"""
+        if self._loop is None:
+            return "offline"
+        if self._latest_finished_checkpoint_id is None:
+            return "empty"
+        running = self._task is not None and not self._task.done()
+        # 即使快照相同，离线命令也可能刚留下待写回的摘要，手动请求允许再检查一次。
+        if self._request_on_loop(force=True) is None:
+            return "queued"
+        if running:
+            return "running"
+        return "started"
+
+    async def get_status(self) -> DreamStatus:
+        """只读最近完整 Dream 的阶段记录，在线任务状态在本事件循环取样。"""
+        run, stages = await asyncio.to_thread(self.progress.latest_dream)
+        return DreamStatus(
+            run, stages, running=self._task is not None and not self._task.done(),
+            queued=self._queued_checkpoint_id is not None,
+            summarizing=run is not None and self._summary_run_id == run.id,
+        )
+
+    def _request_on_loop(self, *, force: bool = False) -> asyncio.Future[bool] | None:
         """在事件循环上为最近已结束的快照请求 Dream，返回该轮本地归档的完成信号。
 
-        若另一快照正在处理，只记下最新的排队快照并返回 None。服务停止时也返回 None。
+        force 允许重新检查已完成的同一快照。在途任务始终复用；边界不同时只排队最新快照。
+        排队或服务已停止时返回 None。
         """
         if self._loop is not None:
             active = self._task is not None and not self._task.done()
             if active and self._running_checkpoint_id != self._latest_finished_checkpoint_id:
-                # 另一个回合也达到软阈值时，合并到最新已结束的边界，当前工作继续完成。
+                # 手动命令和窗口阈值触发共用一个排队位置，当前任务继续完成。
                 self._queued_checkpoint_id = self._latest_finished_checkpoint_id
                 return
-            self._begin(self._latest_finished_checkpoint_id)
+            self._begin(self._latest_finished_checkpoint_id, force=force)
             return self._local_archive_ready
 
     def _after_dream(self, local_archive_ready: asyncio.Future[bool], finished: asyncio.Task):
@@ -268,15 +306,31 @@ class DreamService:
             return False
 
     async def _summarize(self, run):
-        """所有文件确认后按原快照、原末批生成摘要；只有写回最新 checkpoint 时取得聊天锁。"""
+        """入库后跟踪本轮在线摘要，区分正在整理、正常停机和需要下次续办的失败。"""
         if not run.checkpoint_id or run.protected_batch is None or self._stop.is_set():
             return
-        plan = await asyncio.to_thread(self._prepare_summary, run.checkpoint_id, run.protected_batch)
+        self._summary_run_id = run.id
+        try:
+            plan = await asyncio.to_thread(self._prepare_summary, run.checkpoint_id, run.protected_batch)
+            if plan is not None:
+                async with self.turn(inbound=False):
+                    if not await asyncio.to_thread(self.checkpoints.apply_dream_summary, plan):
+                        raise RuntimeError("聊天前缀发生变化，下一次 Dream 重新读取")
+                    self._latest_finished_checkpoint_id = await asyncio.to_thread(self.checkpoints.latest_id_if_finished)
+        except ChatStopping:
+            raise
+        except Exception:
+            self.progress.finish_summary(run.id, "failed")
+            raise
+        finally:
+            self._summary_run_id = None
+
+        # 日志统计在结果落盘后读取，统计故障不会把已写回的摘要标记为失败。
         if plan is None:
             self.progress.finish_summary(run.id, "unchanged")
+            self.logger.info("Dream %s 已完成归档，本次没有可压缩的旧回合。", run.id)
             return
-        async with self.turn(inbound=False):
-            if not await asyncio.to_thread(self.checkpoints.apply_dream_summary, plan):
-                raise RuntimeError("聊天前缀发生变化，下一次 Dream 重新读取")
-            self._latest_finished_checkpoint_id = await asyncio.to_thread(self.checkpoints.latest_id_if_finished)
         self.progress.finish_summary(run.id, "applied")
+        kept = await asyncio.to_thread(self.progress.protected_message_count, run)
+        self.logger.info("Dream %s 摘要已更新，压缩 %d 条消息，第 %d 批保留 %d 条。",
+                         run.id, len(plan.message_ids), run.protected_batch, kept)

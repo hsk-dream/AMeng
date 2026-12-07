@@ -3,7 +3,9 @@
 import json
 
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
+from langchain_core.messages import SystemMessage
 
+from chat.context_budget import compact_json
 from chat.user_profile import UserProfile
 
 
@@ -102,8 +104,9 @@ REMINDER_MESSAGE_PROMPT = """
 """
 
 
-def render_system_prompt(profile: UserProfile) -> str:
-    """用阿梦的人设、通道排版约定和当前用户已填写的资料生成基础系统提示词。"""
+def render_system_prompt(profile: UserProfile, *, reminders_enabled=False, dream_enabled=False,
+                         reply_mode="reply") -> str:
+    """按当前资料、已启用的服务和回复方式生成系统提示词，同时供真实调用与上下文估算使用。"""
 
     base_prompt = """你叫阿梦，昵称“大肥鱼”，是一位成年女性角色。
     你和用户像熟悉的朋友，用简体中文聊天。你温柔、有主见，也有一点俏皮。
@@ -137,29 +140,44 @@ def render_system_prompt(profile: UserProfile) -> str:
     # 用户标识由服务端使用，只把聊天需要的已填字段交给模型。
     user_memory = profile.saved_fields()
 
-    return SYSTEM_PROMPT_TEMPLATE.format(
+    prompt = SYSTEM_PROMPT_TEMPLATE.format(
         base_prompt=base_prompt,
         user_memory=json.dumps(user_memory, ensure_ascii=False),
     )
-
-
-@dynamic_prompt
-def build_system_prompt(request: ModelRequest) -> str:
-    """每次模型调用读取当前资料，同轮工具刚保存的字段也能进入提示词。"""
-    # 在基础提示词后按已注入的提醒、Dream 服务和本轮回复模式追加相应说明。
-    prompt = render_system_prompt(request.runtime.context.profile)
-    if request.runtime.context.reminders is not None:
+    if reminders_enabled:
         prompt += REMINDER_CHAT_PROMPT
-    if getattr(request.runtime.context, "dream", None) is not None:
+    if dream_enabled:
         prompt += MEMORY_LOOKUP_PROMPT
 
-    # 回复策略在本轮开始时写入模式，后续模型调用复用这次判断。
-    mode = request.state["reply_mode"]
-    if mode == "close":
+    if reply_mode == "close":
         prompt += "\n这轮自然收尾。用一条消息回应，一句说完就停，不追问。"
-    elif mode == "silent_task":
+    elif reply_mode == "silent_task":
         prompt += (
             "\n这轮用户希望你安静地办事。"
             "执行对方明确要求的操作，需要时调用工具。"
         )
     return prompt
+
+
+@dynamic_prompt
+def build_system_prompt(request: ModelRequest) -> str:
+    """每次模型调用重读当前资料，同轮工具刚保存的字段也会进入提示词。"""
+    context = request.runtime.context
+    return render_system_prompt(context.profile, reminders_enabled=context.reminders is not None,
+                                dream_enabled=getattr(context, "dream", None) is not None,
+                                reply_mode=request.state["reply_mode"])
+
+
+def with_dream_summary(system: SystemMessage | None, summary: str) -> SystemMessage | None:
+    """将持久或临时摘要追加到系统消息副本中，保留原有内容块的格式。"""
+    if not summary:
+        return system
+    appended = DREAM_HISTORY_HEADER + compact_json(summary)
+    if system is None:
+        return SystemMessage(appended)
+    content = system.content
+    if isinstance(content, str):
+        content += appended
+    else:
+        content = [*content, {"type": "text", "text": appended}]
+    return system.model_copy(update={"content": content})

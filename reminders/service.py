@@ -58,7 +58,7 @@ class ReminderService:
 
     def list_reminders(self, *, kind: str | None = None, order_by: str = "next_wake_at",
                        limit: int | None = None) -> list[dict]:
-        """列出有效提醒。默认按下次唤醒时间排序，包含待重试的投递。"""
+        """列出本人有效提醒。默认按唤醒时间排序，传 next_scheduled_at 可按用户约定时间排列。"""
         if kind not in (None, "once", "recurring"):
             raise ValueError("类型应为 once 或 recurring。")
         return self._store.list_reminders(kind, order_by, limit)

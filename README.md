@@ -51,7 +51,7 @@ rule = reminders.update_reminder(rule["id"], {"when": {"kind": "calendar", "week
 reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 ```
 
-省略 `occurrence_at` 时更新或取消整条规则。只调整下一次时，从查询结果取 `next_original_at` 定位该次，从 `next_scheduled_at` 读取用户当前约定的时间。`next_wake_at` 表示调度器下一次尝试投递的时间。例如原定 10:00、后改到 10:15，失败后安排 10:16 重试，此时“再推迟一小时”会改到 11:15。清单默认按 `next_wake_at` 从早到晚排列，也可传 `order_by="created_at"` 按创建时间从新到旧排列。
+省略 `occurrence_at` 时更新或取消整条规则。只调整下一次时，从查询结果取 `next_original_at` 定位该次，从 `next_scheduled_at` 读取用户当前约定的时间。`next_wake_at` 表示调度器下一次尝试投递的时间。例如原定 10:00、后改到 10:15，失败后安排 10:16 重试，此时“再推迟一小时”会改到 11:15。`ReminderService.list_reminders()` 默认按唤醒时间排序。`/reminders` 使用 `order_by="next_scheduled_at"` 按约定时间从早到晚排列。要按创建时间从新到旧排列，可传 `order_by="created_at"`。
 
 跳过循环里的某一次会占用原计划的一次次数。最后一次被跳过后，已改期或等待重试的其他投递仍按各自的时间执行。三个变更方法都接受可选的 `request_id`，调用方重试同一次操作时传回相同的值，聊天工具会自动处理。
 
@@ -68,6 +68,22 @@ reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 | `MODEL_PROVIDER`、`DEEPSEEK_MODEL` | 聊天模型的供应商和模型名。 |
 | `DEEPSEEK_API_KEY`、`DEEPSEEK_API_BASE` | 聊天模型密钥和接口基础地址。 |
 | `TAVILY_API_KEY` | Tavily 联网搜索工具密钥。 |
+
+## 聊天命令
+
+在本人微信、已绑定的 QQ 私聊或 Web 单独发送命令。Postman 使用 `POST /api/chat`，例如发送 `{"message":"/context"}`，结果在 `parts` 中。命令和回执不写入对话历史，手动操作仍计入用户活动时间。
+
+| 命令 | 用途 |
+| --- | --- |
+| `/help` | 列出当前可用命令。 |
+| `/dream` | 立即受理，在后台执行存档、上传和摘要写回。 |
+| `/dream status` | 查看是否有在线任务或排队快照，以及最近完整 Dream 的各步进度和摘要结果。 |
+| `/context` | 按普通文字回复估算当前已用和剩余输入 token，显示保留的消息条数和摘要状态。 |
+| `/summary` | 显示共享会话最近已结束的 checkpoint 中保存的 Dream 摘要；尚无摘要时给出提示。 |
+| `/reminders` | 按下一次约定的北京时间列出本人的有效提醒，显示提醒编号、事项和单次或循环规则。 |
+| `/profile` | 查看已填写的姓名、希望阿梦使用的称呼、公历生日和回答偏好。 |
+
+命令在 [chat/commands.py](chat/commands.py) 中登记。带图片的来信、未登记的命令和“/dream 是什么意思”这样的提问照常交给阿梦。
 
 ## Dream 长期记忆
 

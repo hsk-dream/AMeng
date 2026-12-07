@@ -19,6 +19,15 @@ class DreamRun:
     summary_status: str
 
 
+@dataclass(frozen=True)
+class StageProgress:
+    """最近一次尝试的结束时间和错误，处理数量累计同一步骤各次尝试的有效产量。"""
+
+    finished_at: str | None
+    error: str | None
+    processed: int
+
+
 class DreamProgress:
     def __init__(self, archive_path: Path, thread_id: str):
         """绑定单个共享会话。实际运行前才创建归档库。"""
@@ -59,9 +68,30 @@ class DreamProgress:
         """列出待续跑的命令和待在线摘要的完整 Dream，先处理较早的边界。"""
         with connect(self.path) as db:
             return [r[0] for r in db.execute("""
-                SELECT id FROM dream_runs WHERE thread_id=? AND (finished_at IS NULL OR summary_status='pending')
+                SELECT id FROM dream_runs WHERE thread_id=? AND (finished_at IS NULL OR summary_status IN ('pending', 'failed'))
                 ORDER BY id
             """, (self.thread,))]
+
+    def latest_dream(self) -> tuple[DreamRun | None, dict[str, StageProgress]]:
+        """在一个读事务中取本会话最近的完整 Dream 和各步骤进度，独立 CLI 单步记录不参与。"""
+        if not self.path.is_file():
+            return None, {}
+        with connect(self.path) as db:
+            db.execute("BEGIN")
+            row = db.execute("""
+                SELECT id, command, checkpoint_id, protected_batch, finished_at, summary_status
+                FROM dream_runs WHERE thread_id=? AND command='dream' ORDER BY id DESC LIMIT 1
+            """, (self.thread,)).fetchone()
+            if row is None:
+                return None, {}
+            run = DreamRun(*row)
+            stages = {}
+            for name, finished, error, count in db.execute("""
+                SELECT step, finished_at, error, SUM(processed) OVER (PARTITION BY step ORDER BY id)
+                FROM stage_runs WHERE run_id=? ORDER BY id
+            """, (run.id,)):
+                stages[name] = StageProgress(finished, error, count)
+        return run, stages
 
     def open_run(self, command, checkpoint_id, run_id=None) -> DreamRun:
         """重启按运行编号续跑，普通触发先接续同一命令失败或中断的轮次。"""
@@ -116,6 +146,15 @@ class DreamProgress:
             return self.read_run(db, run_id)
 
     def finish_summary(self, run_id, result):
-        """摘要成功提交或确无旧批可压缩后才清除待办。"""
+        """登记摘要结果；失败状态保留为待办，下次 Dream 可继续重试。"""
         with connect(self.path) as db:
             db.execute("UPDATE dream_runs SET summary_status=? WHERE id=?", (result, run_id))
+
+    def protected_message_count(self, run: DreamRun) -> int:
+        """统计本轮归档时末批的消息数，排除后续归档追加到同一批的消息。"""
+        with connect(self.path) as db:
+            return db.execute("""
+                SELECT COUNT(*) FROM archive_messages WHERE thread_id=? AND batch_no=? AND seq<=(
+                    SELECT end_seq FROM archive_logs WHERE thread_id=? AND checkpoint_id<=?
+                    ORDER BY log_id DESC LIMIT 1)
+            """, (self.thread, run.protected_batch, self.thread, run.checkpoint_id)).fetchone()[0]

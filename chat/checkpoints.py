@@ -25,17 +25,19 @@ class ChatCheckpoints:
         """返回最近实际落盘的快照，尚未保存过检查点时返回 None。快照可能仍有待执行节点。"""
         return next(self.graph.get_state_history(self.config, limit=1), None)
 
-    def last_finished_checkpoint(self) -> tuple[str | None, datetime | None]:
-        """启动时向前查找最近已结束的快照，返回其 ID 和其中最近可解析的用户来信时间。
-
-        父链上没有可用快照时两项都为 None，只有来信时间缺失时仍返回检查点 ID。
-        """
+    def last_finished_snapshot(self) -> StateSnapshot | None:
+        """读取最近已结束的快照；沿父链跳过中断的工具回合，缺失的父快照视为空。"""
         state = self._latest_snapshot()
         # 重启时只有最新回合中断才需回退。沿父快照找边界，避免枚举整库历史。
         while state is not None and state.next:
             state = self.graph.get_state(state.parent_config) if state.parent_config else None
         # 父快照可能已清理。LangGraph 对缺失 ID 返回无创建时间的空视图。
-        if state is None or state.created_at is None:
+        return state if state is not None and state.created_at is not None else None
+
+    def last_finished_checkpoint(self) -> tuple[str | None, datetime | None]:
+        """启动时恢复最近已结束的快照 ID 和其中最后可解析的来信时间。"""
+        state = self.last_finished_snapshot()
+        if state is None:
             return None, None
         head = state.config["configurable"].get("checkpoint_id")
         for message in reversed(state.values.get("messages", [])):

@@ -7,16 +7,17 @@ from typing import TYPE_CHECKING, Literal
 
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
-from langchain.messages import AIMessage, HumanMessage
+from langchain.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
 from channels.images import ImageMessage
 from chat.checkpoints import ChatCheckpoints
+from chat.context_budget import InputBudget, estimate_input
 from chat.context_middleware import guard_dream_context
 from chat.images import attach_chat_images
-from chat.prompts import REMINDER_MESSAGE_PROMPT, build_system_prompt
+from chat.prompts import REMINDER_MESSAGE_PROMPT, build_system_prompt, render_system_prompt, with_dream_summary
 from chat.reply_policy import ReplyPolicy
 from chat.session import make_checkpoint_thread_id
 from chat.state import ChatState
@@ -81,11 +82,14 @@ class AMeng:
             chat_tools.append(reflect_memory)
         if reminders is not None:
             chat_tools.extend([create_reminder, list_reminders, update_reminder, cancel_reminders])
+        middleware = [ReplyPolicy(self.model), build_system_prompt, attach_chat_images, guard_dream_context]
+        # 与聊天图共用注册来源；中间件提供的历史看图工具也会占用输入预算。
+        self._model_tools = [tool for hook in middleware for tool in getattr(hook, "tools", ())] + chat_tools
         self.agent = create_agent(
             model=self.model,
             tools=chat_tools,
             # 回复策略先确定本轮模式；仅在调用主模型时组装动态提示词和所需的原图。
-            middleware=[ReplyPolicy(self.model), build_system_prompt, attach_chat_images, guard_dream_context],
+            middleware=middleware,
             state_schema=ChatState,
             context_schema=AgentContext,
             checkpointer=checkpointer,
@@ -97,6 +101,16 @@ class AMeng:
     def get_user_profile(self) -> dict[str, str]:
         """返回当前内存资料的 JSON 字段，供 Web 查询；生日使用 YYYY-MM-DD 格式。"""
         return {"user_id": self.profile.user_id, **self.profile.saved_fields()}
+
+    def context_usage(self) -> tuple[InputBudget, bool]:
+        """估算下一条普通文字来信之前的共享上下文，返回预算与摘要标记；不会取原图或调用模型。"""
+        snapshot = self.checkpoints.last_finished_snapshot()
+        state = snapshot.values if snapshot else {}
+        summary = state.get("dream_summary", "")
+        prompt = render_system_prompt(self.profile, reminders_enabled=self.reminders is not None,
+                                      dream_enabled=self.dream is not None)
+        system = with_dream_summary(SystemMessage(prompt), summary)
+        return estimate_input(self.model, state.get("messages", []), system, self._model_tools), bool(summary)
 
     def render_reminder(self, text: str, scheduled_at: datetime, overdue: bool) -> str:
         """用提醒事项、原定北京时间、是否逾期和当前用户偏好生成一条待发送的正文。
