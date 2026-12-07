@@ -30,12 +30,15 @@ _SAVE_LOCK = Lock()
 
 
 def _gallery() -> Path:
-    """图库与聊天数据库共用启动时从 .env 加载的项目根目录。"""
+    """返回项目根目录下的原图库路径，目录在首次保存图片时创建。"""
     return Path(os.getenv("AMENG_PROJECT_ROOT")) / "data" / "media" / "images"
 
 
-def _image_format(data: bytes, *, decode_jpeg: bool = False) -> tuple[str, str]:
-    """依据文件内容校验图片，扩展名和发给模型的 MIME 均来自同一次识别。"""
+def image_format(data: bytes, *, decode_jpeg: bool = False) -> tuple[str, str]:
+    """校验图片字节并返回（扩展名，MIME 类型），格式不支持或文件损坏时抛出 ValueError。
+
+    首次保存 JPEG 时可传入 decode_jpeg=True，完整解码像素以检查截断的文件。
+    """
     try:
         with Image.open(BytesIO(data), formats=tuple(_FORMATS)) as picture:
             image_format = _FORMATS[picture.format or ""]
@@ -50,8 +53,8 @@ def _image_format(data: bytes, *, decode_jpeg: bool = False) -> tuple[str, str]:
     return image_format
 
 
-def _digest_from_id(image_id: str) -> str:
-    """使用编号构造本地路径前，校验首次收图日期和完整的小写哈希。"""
+def image_digest(image_id: str) -> str:
+    """验证图片编号中的日期与 64 位小写哈希，返回哈希部分。编号不合法时抛出 ValueError。"""
     if not isinstance(image_id, str):
         raise ValueError("图片编号无效")
     match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9a-f]{64})", image_id)
@@ -62,16 +65,19 @@ def _digest_from_id(image_id: str) -> str:
 
 
 def save_image(data: bytes) -> str:
-    """保存原始字节，返回可跨通道和进程重启复用的图片编号。"""
+    """将原图存入本地图库，返回由首次保存的北京时间日期与内容哈希组成的编号。
+
+    重复收到相同内容时核对并复用已有文件。新图写完后才发布，供其他通道按编号读取。
+    """
     digest = hashlib.sha256(data).hexdigest()
     folder = _gallery()
     # 将查重和发布放在一起，即使两个通道跨北京时间午夜同时保存，也沿用第一份文件。
     with _SAVE_LOCK:
         existing = next((p for p in folder.glob(f"????-??-??_{digest}.*") if p.suffix in _SUFFIXES), None)
         # 字节相同的已存图片可以复用首次解码结果；下方仍核对扩展名和文件内容。
-        suffix, _ = _image_format(data, decode_jpeg=existing is None)
+        suffix, _ = image_format(data, decode_jpeg=existing is None)
         if existing is not None:
-            _digest_from_id(existing.stem)
+            image_digest(existing.stem)
             if existing.is_symlink() or existing.suffix != suffix or existing.read_bytes() != data:
                 raise ValueError("本地已有文件与图片编号不符")
             return existing.stem
@@ -98,8 +104,11 @@ def save_image(data: bytes) -> str:
 
 
 def load_image_block(image_id: str) -> dict:
-    """按编号读取并校验原图，供视觉模型请求或独立归档使用。"""
-    digest = _digest_from_id(image_id)
+    """按编号读取原图，核对哈希和格式后返回含 Base64 数据的 image_url 内容块。
+
+    编号或文件校验失败时抛出 ValueError，图库中没有匹配的普通图片文件时抛出 FileNotFoundError。
+    """
+    digest = image_digest(image_id)
     folder = _gallery()
     # 检查点编号就是文件名主干，只在支持的扩展名中定位，不会取错其他日期的文件。
     for suffix, mime in _FORMATS.values():
@@ -107,7 +116,7 @@ def load_image_block(image_id: str) -> dict:
         if path.is_symlink() or not path.is_file():
             continue
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest or _image_format(data)[0] != suffix:
+        if hashlib.sha256(data).hexdigest() != digest or image_format(data)[0] != suffix:
             raise ValueError("本地图片与编号或文件格式不符")
         encoded = base64.b64encode(data).decode("ascii")
         return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
@@ -128,7 +137,10 @@ async def build_image_message[Attachment](
     download: Callable[[Attachment], Awaitable[bytes]],
     logger: Logger,
 ) -> ImageMessage:
-    """按平台附件顺序生成来信正文和图库编号，下载方式由收信通道提供。"""
+    """用通道提供的下载函数逐一保存附件，把配文与每张图的读取结果组装为来信。
+
+    正文保留失败附件的位置，image_ids 仅收录成功的附件，顺序和重复次数均与来信一致。
+    """
     lines = [f"[用户发来 {len(attachments)} 张图片]\n{caption}".rstrip()]
     image_ids = []
     for number, attachment in enumerate(attachments, start=1):

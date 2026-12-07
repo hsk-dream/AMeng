@@ -83,10 +83,10 @@ docker rm ameng-hindsight-demo
 
 ```dotenv
 HINDSIGHT_BASE_URL=http://localhost:8888
-HINDSIGHT_BANK_ID=你当前使用的记忆库ID
+HINDSIGHT_BANK_ID=AMeng
 ```
 
-以上是格式示意，不要把占位文字写入现有配置。`HINDSIGHT_BANK_ID` 继续使用已有值，避免连接到另一份记忆库。
+新归档使用 `AMeng` 作为记忆库 ID，Dream 上传与聊天回忆共用这个值。首次有待上传内容时，同步器会检查并按需创建该库。
 
 容器启动与正式 `memory` 包均不依赖 `examples/hindsight/.env`，后续删除示例目录不影响这两个入口。
 

@@ -13,17 +13,24 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
 from channels.images import ImageMessage
+from chat.checkpoints import ChatCheckpoints
+from chat.context_middleware import guard_dream_context
 from chat.images import attach_chat_images
 from chat.prompts import REMINDER_MESSAGE_PROMPT, build_system_prompt
 from chat.reply_policy import ReplyPolicy
 from chat.session import make_checkpoint_thread_id
+from chat.state import ChatState
 from chat.user_profile import UserProfile
 from tools.chat_tools import get_beijing_time, make_web_search
 from tools.reminders import cancel_reminders, create_reminder, list_reminders, update_reminder
 from tools.user_memory import update_user_profile
+from tools.long_term_memory import reflect_memory
 
 if TYPE_CHECKING:
     from reminders.service import ReminderService
+    from memory.archive.images import ArchivedImages
+    from memory.dream.service import DreamService
+    from memory.hindsight.recall import HindsightMemory
 
 
 # 标记本轮来信的来源，供回复策略和消息分段使用。
@@ -32,20 +39,30 @@ ChatChannel = Literal["web", "wechat", "qq"]
 
 @dataclass
 class AgentContext:
-    """同一用户的所有通道共享资料和提醒服务，工具无法自行选择用户。"""
+    """按回合提供来信通道与本人的资料、提醒、历史图片和长期记忆。"""
 
     channel: ChatChannel
     profile: UserProfile
     reminders: "ReminderService | None" = None
+    dream: "DreamService | None" = None
+    archived_images: "ArchivedImages | None" = None
+    long_term_memory: "HindsightMemory | None" = None
 
 
 class AMeng:
     def __init__(self, checkpointer: SqliteSaver, store: SqliteStore, user_id: str,
-                 *, reminders: "ReminderService | None" = None):
-        """启动时加载当前用户的资料，整个服务运行期间共用这个实例。"""
+                 *, reminders: "ReminderService | None" = None, dream: "DreamService | None" = None,
+                 archived_images: "ArchivedImages | None" = None, long_term_memory: "HindsightMemory | None" = None):
+        """加载当前用户的资料，创建三个聊天通道共用的 Agent，并绑定该用户的检查点。
+
+        提醒和长期记忆服务按是否传入决定可用工具。每次对话都通过同一会话键读写历史。
+        """
         self.profile = UserProfile(user_id=user_id)
         self.profile.load_from_store(store)
         self.reminders = reminders
+        self.dream = dream
+        self.archived_images = archived_images
+        self.long_term_memory = long_term_memory
         # 三端来信和已经送出的主动消息都写入本人的同一份检查点。
         self._chat_config: RunnableConfig = {
             "configurable": {"thread_id": make_checkpoint_thread_id(user_id)}
@@ -60,24 +77,32 @@ class AMeng:
         )
 
         chat_tools = [make_web_search(), get_beijing_time, update_user_profile]
+        if long_term_memory is not None:
+            chat_tools.append(reflect_memory)
         if reminders is not None:
             chat_tools.extend([create_reminder, list_reminders, update_reminder, cancel_reminders])
         self.agent = create_agent(
             model=self.model,
             tools=chat_tools,
             # 回复策略先确定本轮模式；仅在调用主模型时组装动态提示词和所需的原图。
-            middleware=[ReplyPolicy(self.model), build_system_prompt, attach_chat_images],
+            middleware=[ReplyPolicy(self.model), build_system_prompt, attach_chat_images, guard_dream_context],
+            state_schema=ChatState,
             context_schema=AgentContext,
             checkpointer=checkpointer,
             store=store,
         )
+        # Dream 直接通过这个对象读取和提交快照，三个聊天通道继续共用同一份配置。
+        self.checkpoints = ChatCheckpoints(self.agent, self._chat_config)
 
     def get_user_profile(self) -> dict[str, str]:
         """返回当前内存资料的 JSON 字段，供 Web 查询；生日使用 YYYY-MM-DD 格式。"""
         return {"user_id": self.profile.user_id, **self.profile.saved_fields()}
 
     def render_reminder(self, text: str, scheduled_at: datetime, overdue: bool) -> str:
-        """按发送时的称呼和偏好撰写一条正文，调用基础模型，不追加历史或执行聊天工具。"""
+        """用提醒事项、原定北京时间、是否逾期和当前用户偏好生成一条待发送的正文。
+
+        直接调用基础模型。生成失败或正文为空时抛出异常，由投递端处理。
+        """
         profile = self.profile.saved_fields()
         payload = {
             "text": text,
@@ -95,7 +120,7 @@ class AMeng:
         return content
 
     def record_outbound(self, text: str, *, channel: Literal["wechat", "qq"]) -> None:
-        """在回合锁内，将平台已确认发出的正文直接追加到本人的共享历史。"""
+        """由持有回合锁的调用方在平台确认发出后调用，将正文、确认时间和通道追加到共享历史。"""
         confirmed_at = datetime.now(timezone(timedelta(hours=8)))
         message = AIMessage(content=f"[{confirmed_at:%Y-%m-%d %H:%M}][{channel}]: {text}")
         # 以最后一个节点追加阿梦已经发出的消息，即使上一轮中断也按已结束处理。
@@ -109,7 +134,10 @@ class AMeng:
         *,
         channel: ChatChannel,
     ) -> list[str]:
-        """按投递顺序返回本轮的回复文本，每项对应一条消息，空列表表示静默。"""
+        """将文字或图文来信写入本人共享会话，返回按投递顺序排列的回复文本。
+
+        普通微信和 QQ 回复按空行分条，Web 回复和收尾回复各用一条。静默或正文为空时返回空列表。
+        """
 
         now = datetime.now(timezone(timedelta(hours=8)))
         prefix = f"[{now:%Y-%m-%d %H:%M}][{channel}]: "
@@ -123,7 +151,9 @@ class AMeng:
         state = self.agent.invoke(
             {"messages": [message]},
             config=self._chat_config,
-            context=AgentContext(channel=channel, profile=self.profile, reminders=self.reminders),
+            context=AgentContext(channel=channel, profile=self.profile, reminders=self.reminders,
+                                 dream=self.dream, archived_images=self.archived_images,
+                                 long_term_memory=self.long_term_memory),
         )
 
         mode = state["reply_mode"]

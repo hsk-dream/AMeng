@@ -69,9 +69,13 @@ reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 | `DEEPSEEK_API_KEY`、`DEEPSEEK_API_BASE` | 聊天模型密钥和接口基础地址。 |
 | `TAVILY_API_KEY` | Tavily 联网搜索工具密钥。 |
 
-## 离线聊天记忆
+## Dream 长期记忆
 
-聊天历史先写入 SQLite 检查点。可按需归档新消息、更新受影响批次的 TXT 分块、向 Hindsight 提交或查询增量入库任务，也可以使用 Dream 一次串起三个阶段。
+Web、微信和本人 QQ 共用同一份记忆。北京时间每天 03:00，阿梦检查上次聊天结束后的空闲时间；严格超过批次间隔（默认 60 分钟）才归档，否则一小时后再检查。聊天请求达到可用输入预算的 80% 时也会启动后台 Dream。服务重启后会补查错过的检查，接续已有上传。
+
+本地 SQLite 每次从本人共享会话的一份最终快照追加新消息，包括最新批次。比如微信静默办事时，用户的来信和工具执行结果会归档，生成过但已被移除的收尾回复不会进入归档。出现下一批后，上一批才导出 TXT、同步到 Hindsight。每份 TXT 的正文直接上传。待处理文件每 30 秒查询一次，全部确认入库后，阿梦才把相应的旧对话整理成持久摘要。三步起止和数量登记在归档库，重启后从原步骤接续。最新批次在 checkpoint 中完整保留。模型请求超长时，本地归档提交后即可为这次请求临时折叠其中较早的完整回合。追问往事时，阿梦可以用 `reflect_memory` 从 Hindsight 查找依据。
+
+启动前在根目录 `.env` 配置归档路径、导出路径、`HINDSIGHT_BASE_URL` 和 `HINDSIGHT_BANK_ID=AMeng`，然后按上文运行 `python main.py`。需要单独检查或推进离线处理时，可以使用以下命令。
 
 ```powershell
 python -m memory archive
@@ -96,7 +100,7 @@ python -m memory dream
 | [channels/qq.py](channels/qq.py)、[channels/qq_identity.py](channels/qq_identity.py) | QQ 网关收发，以及独立的本机身份查询。 |
 | [tools/chat_tools.py](tools/chat_tools.py)、[tools/user_memory.py](tools/user_memory.py) | 联网搜索、查询北京时间，通过 `update_user_profile` 合并并保存用户资料。 |
 
-本地离线测试在 `tests/` 下，沿用项目忽略规则。可在项目根目录执行：
+Dream 的离线回归测试位于本机的 `tests/`，可在项目根目录连同其他测试一起运行。
 
 ```powershell
 python -B -m unittest discover -s tests -p "test_*.py"

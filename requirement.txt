@@ -34,3 +34,4 @@ langchain-tavily==0.2.18
 # 离线记忆的文本分块与 Hindsight 同步
 langchain-text-splitters==1.1.3
 hindsight-client==1.3.0
+filelock==4.2.4

@@ -33,7 +33,11 @@ def format_batch(messages):
 
 
 def split_oversized_batch(text, max_chars, splitter):
-    """优先装入完整消息；只有单行超限才递归拆分，避免行尾挤坏恰好满额的消息。"""
+    """将已格式化的超长批次按 max_chars 分段，只有单行消息超限才交给 splitter 拆分。
+
+    返回按原文排序的片段，每项含正文及其在批次中的起止字符位置（左闭右开）。
+    若相邻两片都容不下边界换行，该换行记在后片的 separator_before 中，按顺序拼回即可还原原文。
+    """
     parts = []
     pending = None
     cursor = 0
@@ -71,10 +75,11 @@ def split_oversized_batch(text, max_chars, splitter):
 
 
 def build_chunks(batches, max_chars):
-    """返回带 message_seqs 的 chunk、超长批次及超长消息序号。
+    """按输入顺序将批次合并为不超过 max_chars 个字符的分片，供导出和上传共用。
 
-    正常批次顺序合并，超长批次独立拆分。每条消息仅格式化一次；来源序号
-    按正文出现顺序记录，单条长消息跨片时在每个相交片段中分别登记。
+    每个批次提供批号 batch_no 和非空的 messages。普通批次之间用一个空行分隔，
+    超长批次单独拆分。返回分片列表、超长批次的批号及字符数列表、超长单条消息的序号列表。
+    每片记录实际包含的消息序号，跨片的消息会出现在每个相关分片中。
     """
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=max_chars,
@@ -97,9 +102,9 @@ def build_chunks(batches, max_chars):
         number = batch["batch_no"]
         source = {
             "batch_no": number,
-            # seq 是整个来源 batch 的范围；分片精确位置由下方字符区间表示。
-            "batch_start_seq": messages[0]["seq"],
-            "batch_end_seq": messages[-1]["seq"],
+            # 归档按 seq 追加，两端的序号标识该批次在归档中的来源范围。
+            "batch_start_seq": message_seqs[0],
+            "batch_end_seq": message_seqs[-1],
             "start_char": 0,
             "end_char": len(text),
         }
