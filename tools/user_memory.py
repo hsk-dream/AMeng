@@ -15,6 +15,9 @@ def update_user_profile(
     preferred_name: str | None = None,
     birthday: str | None = None,
     preferences: str | None = None,
+    interests: list[str] | None = None,
+    occupation: str | None = None,
+    home_city: str | None = None,
 ) -> str:
     """一次保存用户在本条来信中明确提供或更正的本人资料。
 
@@ -26,11 +29,22 @@ def update_user_profile(
         preferred_name: 用户希望阿梦使用的称呼，例如“以后叫我大梦”中的“大梦”。
         birthday: 用户确认的完整公历出生日期，按 YYYY-MM-DD 填写。
         preferences: 用户对阿梦回答方式的偏好，保留仍适用的旧偏好并传入完整描述。
+        interests: 明确的长期兴趣，每项一个名称。结合已有资料传入增删后的完整列表；
+            用户明确要求清空兴趣或移除最后一项时传空列表。
+        occupation: 用户确认的职业或学习身份，例如“小学教师”或“在读大学生”。
+        home_city: 用户明确给出的常住城市。旅行目的地和临时所在城市不能据此更新常住地。
     """
-    supplied = dict(name=name, preferred_name=preferred_name, birthday=birthday, preferences=preferences)
-    changes: dict[str, str | date] = {
+    supplied = dict(name=name, preferred_name=preferred_name, birthday=birthday, preferences=preferences,
+                    occupation=occupation, home_city=home_city)
+    changes: dict[str, str | date | list[str] | None] = {
         field: value.strip() for field, value in supplied.items() if value is not None
     }
+    if interests is not None:
+        # 保留首次出现的顺序。省略参数表示保留兴趣，显式空列表表示从资料中移除该字段。
+        names = [item.strip() for item in interests]
+        if "" in names:
+            return "没有保存，每项兴趣都需要填写名称。"
+        changes["interests"] = list(dict.fromkeys(names)) or None
     if not changes:
         return "没有保存，请至少提供一项要更新的资料。"
     if any(value == "" for value in changes.values()):

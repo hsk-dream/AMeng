@@ -16,6 +16,9 @@ class UserProfile(BaseModel):
     preferred_name: str | None = None
     birthday: date | None = None
     preferences: str | None = None
+    interests: list[str] | None = None
+    occupation: str | None = None
+    home_city: str | None = None
     _lock = PrivateAttr(default_factory=Lock)
 
     def get_namespace(self) -> tuple[str, str]:
@@ -31,12 +34,12 @@ class UserProfile(BaseModel):
                 if field != "user_id" and field in item.value:
                     setattr(self, field, item.value[field])
 
-    def saved_fields(self) -> dict[str, str]:
-        """为聊天和 Web 返回同一次保存的完整字段快照，生日使用 ISO 日期。"""
+    def saved_fields(self) -> dict[str, str | list[str]]:
+        """为聊天和 Web 返回已填写的字段，生日使用 ISO 日期，兴趣保留为有序列表。"""
         with self._lock:
             return self.model_dump(mode="json", exclude={"user_id"}, exclude_none=True)
 
-    def save_changes(self, store: BaseStore, changes: dict[str, str | date]) -> list[str]:
+    def save_changes(self, store: BaseStore, changes: dict[str, str | date | list[str] | None]) -> list[str]:
         """合并本次提交的字段并保存整份资料，返回实际写入的字段名。"""
         # 整份资料共用一个数据库键，持锁合并可避免并发写入覆盖其他字段。
         with self._lock:

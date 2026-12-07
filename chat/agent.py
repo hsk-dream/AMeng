@@ -98,8 +98,8 @@ class AMeng:
         # Dream 直接通过这个对象读取和提交快照，三个聊天通道继续共用同一份配置。
         self.checkpoints = ChatCheckpoints(self.agent, self._chat_config)
 
-    def get_user_profile(self) -> dict[str, str]:
-        """返回当前内存资料的 JSON 字段，供 Web 查询；生日使用 YYYY-MM-DD 格式。"""
+    def get_user_profile(self) -> dict[str, str | list[str]]:
+        """返回用户标识和当前资料，生日为日期字符串，长期兴趣为字符串列表。"""
         return {"user_id": self.profile.user_id, **self.profile.saved_fields()}
 
     def context_usage(self) -> tuple[InputBudget, bool]:

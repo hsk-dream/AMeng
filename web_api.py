@@ -110,7 +110,7 @@ async def chat(body: ChatRequest, request: Request) -> dict[str, list[str]]:
 
 
 @app.get("/api/profile", response_model=UserProfile, response_model_exclude_none=True)
-def get_profile(request: Request) -> dict[str, str]:
+def get_profile(request: Request) -> dict[str, str | list[str]]:
     """读取阿梦当前的内存资料，响应中省略尚未填写的字段。"""
     runtime: ChatRuntime = request.app.state.runtime
     return runtime.ameng.get_user_profile()

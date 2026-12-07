@@ -126,9 +126,12 @@ async def _profile(ameng, _dream) -> str:
         return "暂无已保存的个人资料。"
     lines = ["我的资料"]
     for field, label in (("name", "姓名"), ("preferred_name", "希望的称呼"), ("birthday", "公历生日"),
-                         ("preferences", "回答偏好")):
+                         ("occupation", "职业或学习身份"), ("home_city", "常住城市"),
+                         ("interests", "长期兴趣"), ("preferences", "回答偏好")):
         if field in profile:
-            lines.append(f"{label}　{profile[field]}")
+            value = profile[field]
+            # 聊天气泡中将兴趣排成一行，Web 接口仍提供原始列表。
+            lines.append(f"{label}　{'、'.join(value) if isinstance(value, list) else value}")
     return "\n".join(lines)
 
 
@@ -139,7 +142,7 @@ COMMANDS: dict[str, tuple[str, CommandHandler]] = {
     "/context": ("估算当前共享会话的上下文用量", _context),
     "/summary": ("查看当前共享会话已保存的 Dream 摘要", _summary),
     "/reminders": ("按下一次约定时间查看本人的有效提醒", _reminders),
-    "/profile": ("查看本人已保存的姓名、称呼、生日和回答偏好", _profile),
+    "/profile": ("查看本人已保存的个人资料", _profile),
 }
 
 
