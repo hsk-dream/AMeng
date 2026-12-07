@@ -31,6 +31,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     load_dotenv(override=True)
     configure_logging("policy")
+    # 在开放聊天入口前配置终端和文件处理器，并行工具共用同一份日志。
+    configure_logging("tools")
 
     db_dir = Path(os.getenv("AMENG_PROJECT_ROOT")) / os.getenv("AMENG_DB_DIR")
     db_dir.mkdir(parents=True, exist_ok=True)

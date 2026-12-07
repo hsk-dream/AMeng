@@ -21,6 +21,7 @@ from chat.prompts import REMINDER_MESSAGE_PROMPT, build_system_prompt, render_sy
 from chat.reply_policy import ReplyPolicy
 from chat.session import make_checkpoint_thread_id
 from chat.state import ChatState
+from chat.tool_logging import log_tool_output
 from chat.user_profile import UserProfile
 from tools.chat_tools import get_beijing_time, make_web_search
 from tools.reminders import cancel_reminders, create_reminder, list_reminders, update_reminder
@@ -82,7 +83,8 @@ class AMeng:
             chat_tools.append(reflect_memory)
         if reminders is not None:
             chat_tools.extend([create_reminder, list_reminders, update_reminder, cancel_reminders])
-        middleware = [ReplyPolicy(self.model), build_system_prompt, attach_chat_images, guard_dream_context]
+        middleware = [ReplyPolicy(self.model), build_system_prompt, attach_chat_images, guard_dream_context,
+                      log_tool_output]
         # 与聊天图共用注册来源；中间件提供的历史看图工具也会占用输入预算。
         self._model_tools = [tool for hook in middleware for tool in getattr(hook, "tools", ())] + chat_tools
         self.agent = create_agent(
