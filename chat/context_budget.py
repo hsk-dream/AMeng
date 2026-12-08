@@ -1,7 +1,6 @@
 """估算模型输入、工具和附件的 token 开销，为回复和摘要留出空间。"""
 
 import json
-import os
 from dataclasses import dataclass
 
 from langchain_core.exceptions import ContextOverflowError
@@ -49,16 +48,9 @@ def _profile(model) -> dict:
     return profile
 
 
-def _window(model) -> int:
-    """返回用于预算的输入窗口大小（token）。优先使用环境配置，其次用型号上限，未知时取 16384。"""
-    # 自建网关可显式限制窗口。未知别名默认估算 16K：项目的完整工具集与提示已超过 8K。
-    configured = os.getenv("AMENG_MODEL_INPUT_TOKENS", "").strip()
-    if configured:
-        value = int(configured)
-        if value < 1:
-            raise ValueError("AMENG_MODEL_INPUT_TOKENS 必须是正整数")
-        return value
-    return _profile(model).get("max_input_tokens") or 16384
+def _input_window(profile: dict) -> int:
+    """取型号声明的最大输入量；只声明总窗口时使用总窗口，未知型号沿用 16K 估算。"""
+    return profile.get("max_input_tokens") or profile.get("context_window") or 16384
 
 
 def input_token_limit(model, *, output_tokens: int | None = None) -> int:
@@ -66,8 +58,8 @@ def input_token_limit(model, *, output_tokens: int | None = None) -> int:
 
     省略 output_tokens 时优先采用模型配置的回复长度，否则按窗口大小估算预留量。
     """
-    window = _window(model)
     profile = _profile(model)
+    window = _input_window(profile)
     if output_tokens is None:
         # 未指定回复长度时，预留窗口的八分之一，常规聊天最多预留 2048 token。
         output_tokens = getattr(model, "max_tokens", None) or min(2048, max(1, window // 8))
@@ -142,7 +134,8 @@ def dialogue_input_budget(model, system: SystemMessage, tools) -> int:
 
 def summary_output_limit(model) -> int:
     """返回一次生成摘要的输出上限，兼顾型号限制和窗口的八分之一，最多预留 768 个 token。"""
-    return min(768, _profile(model).get("max_output_tokens") or 768, max(1, _window(model) // 8))
+    profile = _profile(model)
+    return min(768, profile.get("max_output_tokens") or 768, max(1, _input_window(profile) // 8))
 
 
 def is_context_overflow(exc: Exception) -> bool:
