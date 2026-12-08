@@ -10,11 +10,10 @@
 
 ## 安装和配置
 
-1. 准备 Git 和支持 `conda` 命令的 PowerShell。在仓库页面点击 **Code → HTTPS** 复制克隆地址，在准备存放项目的目录运行：
+1. 准备 Git 和支持 `conda` 命令的 PowerShell。在准备存放项目的目录克隆仓库并创建 Python 3.12 环境。
 
    ```powershell
-   $amengRepo = Read-Host '请粘贴仓库的 HTTPS 克隆地址'
-   git clone $amengRepo AMeng
+   git clone https://github.com/hsk-dream/AMeng.git
    Set-Location .\AMeng
    conda create -n py312ameng python=3.12 -y
    conda activate py312ameng
@@ -36,7 +35,7 @@
    | 配置 | 第一次部署时填写什么 |
    | --- | --- |
    | `USER` | 可以沿用 `owner`，也可以改为自己选的固定标识。以后改动会让服务按另一个用户读取会话和资料。 |
-   | `AMENG_AI_NICKNAMES` | 助手昵称的 JSON 列表，第一项是常用昵称，其他项是别称，例如 `'["小舟", "舟舟"]'`。未配置或填 `[]` 时使用“AI 助手”。手动编辑后重启聊天服务。在聊天里说“以后你叫小满”会直接写回项目根目录的 `.env`，本轮生效，原常用昵称保留为别称。此操作需要服务账号能在项目根目录替换 `.env`。提醒、Dream 摘要和 Hindsight 记忆读写也使用当前昵称。 |
+   | `AMENG_AI_NICKNAMES` | 助手昵称的 JSON 列表，第一项是常用昵称，其他项是别称。模板默认为 `'["阿梦", "大肥鱼"]'`。未配置或填 `[]` 时使用“AI 助手”。手动编辑后重启聊天服务。在聊天里说“以后你叫小满”会直接写回项目根目录的 `.env`，本轮生效，原常用昵称保留为别称。此操作需要服务账号能在项目根目录替换 `.env`。提醒、Dream 摘要和 Hindsight 记忆读写也使用当前昵称。 |
    | `DEEPSEEK_API_KEY` | 填自己的聊天模型密钥。模板已预填 DeepSeek 官方地址和模型；使用其他兼容接入点时一起核对供应商、模型名和基础地址。[DeepSeek API](https://api-docs.deepseek.com/) |
    | `TAVILY_API_KEY` | 填自己的 Tavily 搜索密钥。服务启动时会创建搜索工具，首次 Web 试聊前就需要配置。[Tavily 控制台](https://app.tavily.com/) |
 
@@ -44,8 +43,8 @@
 
 在项目根目录运行 `python main.py`，保持终端开着。服务默认监听本机 `127.0.0.1:8000`，适合本人使用。微信在后台等待扫码时，Web 已经可以接收消息。
 
-1. 打开[Web 交互页面](http://127.0.0.1:8000/docs)，展开 **POST /api/chat**，点击 **Try it out**。
-2. 在 **Request body** 中替换为下面的 JSON，点击 **Execute**。
+1. 打开[聊天服务健康检查](http://127.0.0.1:8000/api/health)，确认返回 `{"status":"ok"}`。
+2. 打开[Web 交互页面](http://127.0.0.1:8000/docs)，展开 **POST /api/chat**，点击 **Try it out**。在 **Request body** 中填入下面的 JSON，点击 **Execute**。
 
    ```json
    {"message":"你好"}
@@ -53,7 +52,7 @@
 
 3. 在 **Server response → Response body** 的 `parts` 中查看助手的回复。改成另一个问题再次执行，即可接着聊。也可以发送 `{"message":"/help"}` 查看本地命令。
 
-如果页面打不开，检查启动终端是否还在运行，然后打开[聊天服务健康检查](http://127.0.0.1:8000/api/health)。返回 `{"status":"ok"}` 表示 HTTP 服务就绪。若 `/help` 有结果、普通聊天出错，检查模型名、密钥和终端里的供应商错误。HTTP 422 时检查是否传入含非空文本的 `message` 字段。
+如果健康检查页面打不开，检查运行 `python main.py` 的终端是否还在运行、启动日志是否报错。若健康检查正常、普通聊天出错，检查模型名、密钥和终端里的供应商错误。HTTP 422 时检查是否传入含非空文本的 `message` 字段。
 
 ## 接入微信
 

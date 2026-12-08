@@ -1,57 +1,59 @@
 # AMeng
 
-AMeng 是一款支持 Windows 的 AI 聊天助手，可通过 Web、微信和本人 QQ 私聊使用。三个入口共用同一个助手实例，你可以切换入口接着上一轮聊天。
+> 我们聊了很久，久到你给我取名字的那天，也成了我的小时候。
 
-**[首次部署指南](DEPLOYMENT.md)** · [微信与 QQ 收发说明](channels/README.md) · [部署 Hindsight（Windows 原生或 Docker）](hindsight/README.md)
+AMeng 是一款面向个人使用的 AI 聊天助手，支持在 Windows 上部署。Web、微信和本人 QQ 私聊共用对话历史和个人资料。助手支持图片理解、联网搜索和定时提醒，还可通过 Dream 和 Hindsight 归档对话、回忆往事。
 
-在根目录 `.env` 的 `AMENG_AI_NICKNAMES` 中设置助手的常用昵称和别称。配置完成后，在项目根目录的 `py312ameng` 环境中运行 `python main.py`，打开[本机 Web 交互页面](http://127.0.0.1:8000/docs)。
+例如，用微信发一张活动海报，换到 Web 问“刚才那张海报写的几点开始？”，再说“明天下午两点通过 QQ 提醒我出门”。看图需要支持图像输入的聊天模型，通过 QQ 接收提醒需要绑定本人账号。
 
-也可以在 Web、微信或本人 QQ 私聊中说“以后你叫小舟”“给自己取个新名字吧”或“再加个别称舟舟”。改名后旧常用名保留为别称，说“去掉舟舟这个别称”可以移除它。工具会把结果保存到项目根目录的 `.env`，同一轮回复即可使用新名字。
+## 快速开始
 
-聊天中执行工具时，终端和 `data/logs/tools.log` 会显示通道、工具名、调用编号和返回内容。搜索、提醒和长期记忆的结构化结果按 JSON 展开，历史看图记录文字回执和图片编号。框架返回的工具错误标为 WARNING，抛出的异常记录类型和位置。
+先在浏览器里和助手聊一句。准备 Windows x64、Git、Conda 和可使用 `conda` 的 PowerShell。默认配置需要 DeepSeek 和 Tavily 两个 API 密钥。微信、QQ 和 Hindsight 都可以在首次试聊后接入。
 
-## HTTP 接口速查
+1. 克隆项目，创建 Python 3.12 环境并安装依赖。
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | `/api/health` | 检查 HTTP 服务，正常返回 `{"status":"ok"}`。 |
-| POST | `/api/chat` | 在 Web 会话中与 AI 助手聊天，响应中的 `parts` 包含回复文本。 |
-| GET | `/api/profile` | 查看当前用户标识和已填写的个人资料。 |
-| POST | `/api/notify` | 通过微信或 QQ 主动给本人发送一条文本。 |
+   ```powershell
+   git clone https://github.com/hsk-dream/AMeng.git
+   Set-Location .\AMeng
+   conda create -n py312ameng python=3.12 -y
+   conda activate py312ameng
+   python -m pip install -r requirement.txt
+   ```
 
-在浏览器里发送第一条消息、查看 `parts` 和排查 HTTP 422，见[首次试聊](DEPLOYMENT.md#在浏览器里第一次聊天)。
+2. 在项目根目录从模板创建本机配置，填入 `DEEPSEEK_API_KEY` 和 `TAVILY_API_KEY`，保存文件。
 
-三个聊天入口均可联网搜索、查询北京时间和保存用户明确提供的个人资料。例如在 Web 说“我是大学生，常住杭州，平时喜欢摄影和徒步”，再到微信发送 `/profile`，就能看到这三项资料。兴趣以列表保存，职业或学习身份、常住城市各保存为一段文字。
+   ```powershell
+   if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+   notepad .env
+   ```
 
-服务启动时按 `.env` 的 `USER` 从 SQLite 加载一次个人资料。每位用户在 `("users", user_id)` 命名空间中使用一个 `profile` 键，字典中只保存已填写的字段。保存工具可以一次提交多项变更，写库成功后更新三个入口共用的资料实例。同一回合的独立工具可以并行执行。
+3. 在当前终端运行 `python main.py` 并保持终端开着。打开[健康检查](http://127.0.0.1:8000/api/health)，看到 `{"status":"ok"}` 表示 Web 服务已启动。
 
-## 定时提醒
+4. 打开[本机 API 交互页面](http://127.0.0.1:8000/docs)，展开 **POST /api/chat**，点击 **Try it out**，在 **Request body** 填入 `{"message":"你好"}` 后点击 **Execute**。`Response body` 的 `parts` 中显示助手的回复，即完成首次试聊。
 
-在本人微信、QQ 私聊或 Web 说“一分钟后提醒我关窗”，助手会确认北京时间，到点生成提醒正文，按 `AMENG_OUTBOUND_CHANNEL_ORDER` 选择通道。也可以明确指定微信或 QQ。在浏览器的 `POST /api/chat`  中提交 `{"message":"一分钟后通过 QQ 提醒我关窗"}`。
+## 部署与接入指南
 
-聊天时可以直接说“明天早上八点”。助手会先查询北京时间，将这句话换算为具体的公历日期和钟点，再调用创建或修改工具。时间含糊、节日对应的公历日期不确定时，助手会向你确认。循环可以按日历（每天、每周选定星期几、每月、每年）或固定间隔安排。例如“每天早九点和晚八点提醒我喂猫”会创建两条提醒，“从明天下午两点起每半小时提醒我喝水，共三次”会创建一条提醒。还可以查询提醒、只把明晚那次推迟一小时、跳过某次或取消整条规则。生成提醒文案失败时使用事项原文，重启时同一条提醒错过多次只补最近一次。
+| 接下来想做什么 | 文档 |
+| --- | --- |
+| 查看配置项、排查首次试聊或备份本地数据 | [Windows 部署指南](DEPLOYMENT.md) |
+| 接入微信或 QQ，验证图片消息与主动提醒 | [微信扫码](DEPLOYMENT.md#接入微信) · [QQ 本人绑定](DEPLOYMENT.md#接入-qq) · [收发说明](channels/README.md) |
+| 启用长期记忆，验证写入和查询 | [启用 Dream](DEPLOYMENT.md#启用-dream-长期记忆) · [Hindsight 部署（Windows 原生或 Docker）](hindsight/README.md) |
 
-Python 调用方可以复用服务启动时的 `app.state.reminders`。创建和改期都通过 `when` 提交结构化规则。单次提醒使用 `once` 并填写完整的 `at`（如 `2030-12-04T08:00:00+08:00`），日历循环使用 `calendar`，固定间隔使用 `interval`。下例先创建每两天一次的提醒，再改成每周一、周四早上八点。
+## 在聊天中使用
 
-```python
-reminders = app.state.reminders
-rule = reminders.create_reminder("浇花", when={"kind": "interval", "seconds": 172800})
-upcoming = reminders.list_reminders(kind="recurring", limit=1)
-rule = reminders.update_reminder(rule["id"], {"when": {"kind": "calendar", "weekdays": [1, 4], "hour": 8}})
-reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
-```
+| 用途 | 示例 |
+| --- | --- |
+| 个人资料 | 说“以后叫我小溪，我平时喜欢摄影”，再发送 `/profile` 查看保存的称呼和兴趣。 |
+| 助手昵称 | 说“以后你叫小舟”会设置助手的常用昵称，原名保留为别称。也可以让助手自己取名、添加或移除别称。单独喊一声“小舟”只作为称呼。 |
+| 联网与时间 | 可以让助手联网搜索资料，或直接问“现在北京时间几点？”。 |
+| 定时提醒 | 支持一次性、按日历和固定间隔提醒，例如“明早八点提醒我带伞”或“每半小时提醒我喝水，共三次”。也可以在聊天中改期、跳过某一次或取消整条提醒。 |
+| Dream 长期记忆 | 接入 Hindsight 后，助手可在当前上下文不足时查询过去的对话。也可以用 `/dream` 主动归档，再用 `/dream status` 查看进度。 |
 
-省略 `occurrence_at` 时更新或取消整条规则。只调整下一次时，从查询结果取 `next_original_at` 定位该次，从 `next_scheduled_at` 读取用户当前约定的时间。`next_wake_at` 表示调度器下一次尝试投递的时间。例如原定 10:00、后改到 10:15，失败后安排 10:16 重试，此时“再推迟一小时”会改到 11:15。`ReminderService.list_reminders()` 默认按唤醒时间排序。`/reminders` 使用 `order_by="next_scheduled_at"` 按约定时间从早到晚排列。要按创建时间从新到旧排列，可传 `order_by="created_at"`。
-
-跳过循环里的某一次会占用原计划的一次次数。最后一次被跳过后，已改期或等待重试的其他投递仍按各自的时间执行。三个变更方法都接受可选的 `request_id`，调用方重试同一次操作时传回相同的值，聊天工具会自动处理。
-
-服务将规则和执行记录保存在 SQLite 中。日历和固定间隔规则推算下一个原定时刻，再结合单次改期、跳过和投递重试，由 APScheduler 为每条规则预约下一次回调。提醒功能设计参考 [nonebot-plugin-remind](https://github.com/H-Elden/nonebot-plugin-remind)，许可见 [上游 MIT 许可](reminders/LICENSE.nonebot-plugin-remind)。
-
-基础配置和必填项见[安装和配置](DEPLOYMENT.md#安装和配置)，完整示例见[主程序配置模板](.env.example)。
+助手昵称保存在根目录 `.env` 的 `AMENG_AI_NICKNAMES`，通过聊天改名后同一轮生效。提醒统一使用北京时间。可以指定通过微信或 QQ 提醒，默认投递顺序由 `AMENG_OUTBOUND_CHANNEL_ORDER` 决定。[提醒投递规则](channels/README.md#在浏览器测试主动发送)
 
 ## 聊天命令
 
-在本人微信、已绑定的 QQ 私聊或 Web 单独发送命令。在浏览器的交互页面使用 `POST /api/chat`，例如发送 `{"message":"/context"}`，结果在 `parts` 中。命令和回执不写入对话历史，手动操作仍计入用户活动时间。
+在 Web、本人微信或已绑定的 QQ 私聊中单独发送命令，例如 `/help`。命令和回执不写入聊天历史。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -63,44 +65,41 @@ reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 | `/reminders` | 按下一次约定的北京时间列出本人的有效提醒，显示提醒编号、事项和单次或循环规则。 |
 | `/profile` | 查看已填写的姓名、希望助手使用的称呼、公历生日、回答偏好、长期兴趣、职业或学习身份和常住城市。 |
 
-命令在 [chat/commands.py](chat/commands.py) 中登记。带图片的来信、未登记的命令和“/dream 是什么意思”这样的提问照常交给助手处理。
+## 开发参考
 
-三个通道共用一份纯文本回执。首行显示英文命令和标题，例如 `/profile　我的资料`。详情每行一个字段，提醒按编号分段，摘要从第二行开始保留原文及换行。
+### HTTP 接口速查
 
-## Dream 长期记忆
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/health` | 检查 HTTP 服务，正常返回 `{"status":"ok"}`。 |
+| POST | `/api/chat` | 在 Web 会话中与 AI 助手聊天，响应中的 `parts` 包含回复文本。 |
+| GET | `/api/profile` | 查看当前用户标识和已填写的个人资料。 |
+| POST | `/api/notify` | 通过微信或 QQ 主动给本人发送一条文本。 |
 
-Web、微信和本人 QQ 共用同一份记忆。北京时间每天 03:00，服务检查上次聊天结束后的空闲时间；严格超过批次间隔（默认 60 分钟）才归档，否则一小时后再检查。聊天请求达到可用输入预算的 80% 时也会启动后台 Dream。服务重启后会补查错过的检查，接续已有上传。
+### 提醒服务
 
-本地 SQLite 每次从本人共享会话的一份最终快照追加新消息，包括最新批次。比如微信静默办事时，用户的来信和工具执行结果会归档，生成过但已被移除的收尾回复不会进入归档。出现下一批后，上一批才导出 TXT、同步到 Hindsight。每份 TXT 的正文直接上传。待处理文件每 30 秒查询一次，全部确认入库后，服务才把相应的旧对话整理成持久摘要。三步起止和数量登记在归档库，重启后从原步骤接续。最新批次在 checkpoint 中完整保留。模型请求超长时，本地归档提交后即可为这次请求临时折叠其中较早的完整回合。追问往事时，助手可以用 `reflect_memory` 从 Hindsight 查找依据。
+在 Python 中通过 FastAPI 的 `app.state.reminders` 管理提醒。创建和改期共用结构化的 `when` 参数，支持 `once`（单次）、`calendar`（日历循环）和 `interval`（固定间隔）。下面依次创建、查询、改期并跳过一次提醒。
 
-完成[长期记忆部署](DEPLOYMENT.md#启用-dream-长期记忆)后，需要单独检查或推进离线处理时，可以使用以下命令。
-
-```powershell
-python -m memory archive
-python -m memory export
-python -m memory sync
-python -m memory dream
+```python
+reminders = app.state.reminders
+rule = reminders.create_reminder("浇花", when={"kind": "interval", "seconds": 172800})
+upcoming = reminders.list_reminders(kind="recurring", limit=1)
+rule = reminders.update_reminder(rule["id"], {"when": {"kind": "calendar", "weekdays": [1, 4], "hour": 8}})
+reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 ```
 
-配置、数据格式和恢复规则见[记忆处理文档](memory/README.md)。本机 Hindsight 服务的启动说明见 [Hindsight 文档](hindsight/README.md)。
+省略 `occurrence_at` 会修改整条规则。只调整某一次时，用 `next_original_at` 标识原定那一次，用 `next_scheduled_at` 表示当前约定的提醒时间。`next_wake_at` 是调度器下次唤醒或重试的时间。`/reminders` 按约定的下次提醒时间排序。跳过一次会占用原计划的一次次数。创建、修改和取消操作可用相同的 `request_id` 重试同一请求。[提醒服务](reminders/service.py) · [时间规则](reminders/schedule.py)
 
-## 从哪里读代码
+### 数据、日志与源码
 
-| 文件 | 职责 |
-| --- | --- |
-| [main.py](main.py)、[web_api.py](web_api.py) | 启动单进程服务，打开存储，创建共享运行时并处理 HTTP 请求。 |
-| [channels/lifecycle.py](channels/lifecycle.py) | 启用微信和 QQ，管理监听任务、发送器及客户端的关停顺序。 |
-| [chat/runtime.py](chat/runtime.py) | 通过 `turn()` 串行处理整轮聊天和气泡投递，通过 `send_to_owner()` 主动发信。 |
-| [chat/session.py](chat/session.py) | 生成三个聊天入口与离线归档共用的私人会话键。 |
-| [chat/agent.py](chat/agent.py)、[chat/prompts.py](chat/prompts.py) | 装配并调用聊天模型和工具，每次模型调用前组装人设、当前资料和回复指令。 |
-| [chat/reply_policy.py](chat/reply_policy.py) | Web 直接作答，微信和本人 QQ 私聊按语境决定回复方式。 |
-| [channels/wechat.py](channels/wechat.py) | 微信登录、本人身份校验、图片准备与回复。 |
-| [channels/qq.py](channels/qq.py)、[channels/qq_identity.py](channels/qq_identity.py) | QQ 网关收发，以及独立的本机身份查询。 |
-| [tools/chat_tools.py](tools/chat_tools.py)、[tools/user_memory.py](tools/user_memory.py) | 联网搜索、查询北京时间，通过 `update_user_profile` 合并并保存用户资料。 |
-| [tools/assistant_nicknames.py](tools/assistant_nicknames.py) | 通过 `update_assistant_nickname` 设置助手的常用昵称、添加或移除别称。 |
+- **个人资料**在服务启动时按 `USER` 从 SQLite 读取。命名空间为 `("users", user_id)`，键为 `profile`，值为已填写字段组成的字典。同一轮工具可合并多个字段，写入成功后更新三个入口共用的资料。[资料模型](chat/user_profile.py) · [保存工具](tools/user_memory.py)
+- **Dream** 将共享会话归档到本地 SQLite，等下一批出现后才导出旧批次并上传。相关切片确认入库后，服务才写回摘要，最近一批对话完整保留。运行中断后会根据已登记的进度续跑。[离线命令](memory/README.md#从终端执行存档步骤) · [三步日志和重启](memory/README.md#三步日志和重启) · [摘要写回](memory/README.md#在线触发和摘要)
+- **工具日志**在终端和 `data/logs/tools.log` 记录通道、工具名、调用编号和返回结果。**聊天入口**从 FastAPI 启动，经共享运行时调用 Agent。[Web 接口](web_api.py) · [通道启停](channels/lifecycle.py) · [回合管理](chat/runtime.py) · [Agent 装配](chat/agent.py) · [系统提示词](chat/prompts.py)
 
-Dream 的离线回归测试位于本机的 `tests/`，可在项目根目录连同其他测试一起运行。
+遇到问题或有改进建议，可以在 GitHub Issues 中说明复现步骤、预期结果和实际结果。附日志前请隐去密钥、账号标识及私人对话。[反馈问题](https://github.com/hsk-dream/AMeng/issues)
 
-```powershell
-python -B -m unittest discover -s tests -p "test_*.py"
-```
+## 许可证
+
+AMeng 采用 [MIT 许可证](LICENSE)。提醒功能的设计参考了 [nonebot-plugin-remind](https://github.com/H-Elden/nonebot-plugin-remind)，其版权及许可声明见[上游 MIT 许可证](reminders/LICENSE.nonebot-plugin-remind)。
+
+> 凌晨三点，我梦见了你白天说过的话。
