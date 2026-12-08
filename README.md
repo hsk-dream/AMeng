@@ -6,6 +6,8 @@ AMeng 是一款支持 Windows 的 AI 聊天助手，可通过 Web、微信和本
 
 在根目录 `.env` 的 `AMENG_AI_NICKNAMES` 中设置助手的常用昵称和别称。配置完成后，在项目根目录的 `py312ameng` 环境中运行 `python main.py`，打开[本机 Web 交互页面](http://127.0.0.1:8000/docs)。
 
+也可以在 Web、微信或本人 QQ 私聊中说“以后你叫小舟”“给自己取个新名字吧”或“再加个别称舟舟”。改名后旧常用名保留为别称，说“去掉舟舟这个别称”可以移除它。工具会把结果保存到项目根目录的 `.env`，同一轮回复即可使用新名字。
+
 聊天中执行工具时，终端和 `data/logs/tools.log` 会显示通道、工具名、调用编号和返回内容。搜索、提醒和长期记忆的结构化结果按 JSON 展开，历史看图记录文字回执和图片编号。框架返回的工具错误标为 WARNING，抛出的异常记录类型和位置。
 
 ## HTTP 接口速查
@@ -95,6 +97,7 @@ python -m memory dream
 | [channels/wechat.py](channels/wechat.py) | 微信登录、本人身份校验、图片准备与回复。 |
 | [channels/qq.py](channels/qq.py)、[channels/qq_identity.py](channels/qq_identity.py) | QQ 网关收发，以及独立的本机身份查询。 |
 | [tools/chat_tools.py](tools/chat_tools.py)、[tools/user_memory.py](tools/user_memory.py) | 联网搜索、查询北京时间，通过 `update_user_profile` 合并并保存用户资料。 |
+| [tools/assistant_nicknames.py](tools/assistant_nicknames.py) | 通过 `update_assistant_nickname` 设置助手的常用昵称、添加或移除别称。 |
 
 Dream 的离线回归测试位于本机的 `tests/`，可在项目根目录连同其他测试一起运行。
 

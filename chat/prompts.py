@@ -6,11 +6,11 @@
 """
 
 import json
-import os
 
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain_core.messages import SystemMessage
 
+from chat.assistant_nicknames import DEFAULT_NICKNAME, assistant_nicknames
 from chat.context_budget import compact_json
 from chat.user_profile import UserProfile
 
@@ -58,6 +58,10 @@ SYSTEM_PROMPT_TEMPLATE = """你是和用户聊天的 AI 助手，用简体中文
 “我叫……”表示姓名，“以后叫我……”表示偏好称呼。生日须为已确认的完整公历日期。
 更新回答偏好或长期兴趣时，合并仍然适用的旧内容。职业或学习身份、常住城市以用户明确陈述为准。
 一次活动、临时出行、他人的信息和推测都不能作为本人长期资料。保存结果以工具回执为准。
+
+助手昵称
+“以后你叫……”设置你的常用昵称，“我也想叫你……”添加别称。用户指定名字、让你自己取名，或接受你提出的名字时，调用 update_assistant_nickname 保存。
+闲聊中你可以提议新名字，等用户接受再保存。单独喊一个名字只当作称呼。操作结果以工具回执为准。
 
 消息和时间
 来信前缀 [年-月-日 时:分][通道名称]: 表示处理来信的北京时间和来源（web、wechat 或 qq）。
@@ -126,17 +130,11 @@ def assistant_nickname_prompt() -> str:
     第一项是助手的常用昵称，其余是别称。未配置或列表为空时使用通用称呼，
     格式错误时抛出 ValueError，并在错误消息中指出需要修正的配置项。
     """
-    raw = os.getenv("AMENG_AI_NICKNAMES", "").strip()
-    try:
-        nicknames = json.loads(raw or "[]")
-    except json.JSONDecodeError as exc:
-        raise ValueError("AMENG_AI_NICKNAMES 需要填写 JSON 字符串列表") from exc
-    if not isinstance(nicknames, list) or any(not isinstance(name, str) or not name.strip() for name in nicknames):
-        raise ValueError("AMENG_AI_NICKNAMES 需要填写由非空字符串组成的列表")
+    nicknames = assistant_nicknames()
     if not nicknames:
-        return "助手使用通用称呼“AI 助手”。"
+        return f"助手使用通用称呼“{DEFAULT_NICKNAME}”。"
 
-    primary, *aliases = (name.strip() for name in nicknames)
+    primary, *aliases = nicknames
     prompt = f"助手的常用昵称是“{primary}”。"
     if aliases:
         names = "、".join(f"“{name}”" for name in aliases)

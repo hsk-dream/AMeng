@@ -29,6 +29,7 @@ from chat.session import make_checkpoint_thread_id
 from chat.state import ChatState
 from chat.tool_logging import log_tool_output
 from chat.user_profile import UserProfile
+from tools.assistant_nicknames import update_assistant_nickname
 from tools.chat_tools import get_beijing_time, make_web_search
 from tools.reminders import cancel_reminders, create_reminder, list_reminders, update_reminder
 from tools.user_memory import update_user_profile
@@ -84,7 +85,7 @@ class AMeng:
             temperature=0,
         )
 
-        chat_tools = [make_web_search(), get_beijing_time, update_user_profile]
+        chat_tools = [make_web_search(), get_beijing_time, update_user_profile, update_assistant_nickname]
         if long_term_memory is not None:
             chat_tools.append(reflect_memory)
         if reminders is not None:
