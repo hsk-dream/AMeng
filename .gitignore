@@ -9,6 +9,9 @@
 # 私人聊天记录保存在 data；旧数据库文件名在任何子目录中也不提交。
 data/
 
+# Hindsight 的本地模型权重及配套文件仅保存在部署目录中。
+/hindsight/model/
+
 # Python 运行
 __pycache__/
 
