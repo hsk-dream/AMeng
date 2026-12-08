@@ -2,19 +2,9 @@
 
 阿梦在 Windows 上支持 Web、微信和本人 QQ 私聊。三个入口共用同一个阿梦实例，你可以切换入口接着上一轮聊天。
 
-要用微信或 QQ 和阿梦聊天，扫码登录、绑定本人 QQ、收发规则和 Postman 主动发送示例见[微信与 QQ 接入指南](channels/README.md)。
+**[首次部署阿梦](DEPLOYMENT.md)** · [微信与 QQ 收发说明](channels/README.md) · [部署 Hindsight（Windows 原生或 Docker）](hindsight/README.md)
 
-## 在 Windows 上启动
-
-先在项目根目录的 `.env` 填好下表中的基础配置，再在该目录打开 PowerShell。使用 Conda 环境 `py312ameng`（Python 3.12）运行服务。
-
-```powershell
-conda activate py312ameng
-python -m pip install -r requirement.txt
-python main.py
-```
-
-服务地址为 `http://127.0.0.1:8000`。微信等待扫码时即可使用 Web。按 Ctrl+C 关闭服务，程序会等待当前回合收尾。
+配置完成后，在项目根目录的 `py312ameng` 环境中运行 `python main.py`，打开[本机 Web 交互页面](http://127.0.0.1:8000/docs)。
 
 聊天中执行工具时，终端和 `data/logs/tools.log` 会显示通道、工具名、调用编号和返回内容。搜索、提醒和长期记忆的结构化结果按 JSON 展开，历史看图记录文字回执和图片编号。框架返回的工具错误标为 WARNING，抛出的异常记录类型和位置。
 
@@ -27,11 +17,7 @@ python main.py
 | GET | `/api/profile` | 查看当前用户标识和已填写的个人资料。 |
 | POST | `/api/notify` | 通过微信或 QQ 主动给本人发送一条文本。 |
 
-**用 Postman 试聊。** 选择 **POST**，地址填 `http://127.0.0.1:8000/api/chat`。在 **Body → raw → JSON** 中输入以下正文，点击 **Send**，然后查看响应中的 `parts`。空消息或纯空白消息会返回 HTTP 422。
-
-```json
-{"message":"你好，阿梦"}
-```
+在浏览器里发送第一条消息、查看 `parts` 和排查 HTTP 422，见[首次试聊](DEPLOYMENT.md#在浏览器里第一次聊天)。
 
 三个聊天入口均可联网搜索、查询北京时间和保存用户明确提供的个人资料。例如在 Web 说“我是大学生，常住杭州，平时喜欢摄影和徒步”，再到微信发送 `/profile`，就能看到这三项资料。兴趣以列表保存，职业或学习身份、常住城市各保存为一段文字。
 
@@ -39,7 +25,7 @@ python main.py
 
 ## 定时提醒
 
-在本人微信、QQ 私聊或 Web 说“一分钟后提醒我关窗”，阿梦会确认北京时间，到点生成提醒正文，按 `AMENG_OUTBOUND_CHANNEL_ORDER` 选择通道。也可以明确指定微信或 QQ。用 Postman 测试时，在 `POST /api/chat` 的 JSON 正文中发送 `{"message":"一分钟后通过 QQ 提醒我关窗"}`。
+在本人微信、QQ 私聊或 Web 说“一分钟后提醒我关窗”，阿梦会确认北京时间，到点生成提醒正文，按 `AMENG_OUTBOUND_CHANNEL_ORDER` 选择通道。也可以明确指定微信或 QQ。在浏览器的 `POST /api/chat`  中提交 `{"message":"一分钟后通过 QQ 提醒我关窗"}`。
 
 聊天时可以直接说“明天早上八点”。阿梦会先查询北京时间，将这句话换算为具体的公历日期和钟点，再调用创建或修改工具。时间含糊、节日对应的公历日期不确定时，阿梦会向你确认。循环可以按日历（每天、每周选定星期几、每月、每年）或固定间隔安排。例如“每天早九点和晚八点提醒我喂猫”会创建两条提醒，“从明天下午两点起每半小时提醒我喝水，共三次”会创建一条提醒。还可以查询提醒、只把明晚那次推迟一小时、跳过某次或取消整条规则。生成提醒文案失败时使用事项原文，重启时同一条提醒错过多次只补最近一次。
 
@@ -59,21 +45,11 @@ reminders.cancel_reminders([rule["id"]], occurrence_at=rule["next_original_at"])
 
 服务将规则和执行记录保存在 SQLite 中。日历和固定间隔规则推算下一个原定时刻，再结合单次改期、跳过和投递重试，由 APScheduler 为每条规则预约下一次回调。提醒功能设计参考 [nonebot-plugin-remind](https://github.com/H-Elden/nonebot-plugin-remind)，许可见 [上游 MIT 许可](reminders/LICENSE.nonebot-plugin-remind)。
 
-## 基础配置
-
-| 变量 | 用途 |
-| --- | --- |
-| `USER` | Web、微信、本人 QQ 私聊和离线归档共用的用户标识。 |
-| `AMENG_PROJECT_ROOT`、`AMENG_DB_DIR` | 项目根目录和聊天数据库目录。 |
-| `AMENG_CHECKPOINT_DB_NAME`、`AMENG_MEMORY_DB_NAME` | 分别保存聊天历史和长期个人资料的 SQLite 文件名。 |
-| `AMENG_REMINDER_DB_NAME` | 本人定时提醒的 SQLite 文件名，例如 `ameng_reminders.db`。 |
-| `MODEL_PROVIDER`、`DEEPSEEK_MODEL` | 聊天模型的供应商和模型名。 |
-| `DEEPSEEK_API_KEY`、`DEEPSEEK_API_BASE` | 聊天模型密钥和接口基础地址。 |
-| `TAVILY_API_KEY` | Tavily 联网搜索工具密钥。 |
+基础配置和必填项见[安装和配置](DEPLOYMENT.md#安装和配置)，完整示例见[主程序配置模板](.env.example)。
 
 ## 聊天命令
 
-在本人微信、已绑定的 QQ 私聊或 Web 单独发送命令。Postman 使用 `POST /api/chat`，例如发送 `{"message":"/context"}`，结果在 `parts` 中。命令和回执不写入对话历史，手动操作仍计入用户活动时间。
+在本人微信、已绑定的 QQ 私聊或 Web 单独发送命令。在浏览器的交互页面使用 `POST /api/chat`，例如发送 `{"message":"/context"}`，结果在 `parts` 中。命令和回执不写入对话历史，手动操作仍计入用户活动时间。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -95,7 +71,7 @@ Web、微信和本人 QQ 共用同一份记忆。北京时间每天 03:00，阿�
 
 本地 SQLite 每次从本人共享会话的一份最终快照追加新消息，包括最新批次。比如微信静默办事时，用户的来信和工具执行结果会归档，生成过但已被移除的收尾回复不会进入归档。出现下一批后，上一批才导出 TXT、同步到 Hindsight。每份 TXT 的正文直接上传。待处理文件每 30 秒查询一次，全部确认入库后，阿梦才把相应的旧对话整理成持久摘要。三步起止和数量登记在归档库，重启后从原步骤接续。最新批次在 checkpoint 中完整保留。模型请求超长时，本地归档提交后即可为这次请求临时折叠其中较早的完整回合。追问往事时，阿梦可以用 `reflect_memory` 从 Hindsight 查找依据。
 
-启动前在根目录 `.env` 配置归档路径、导出路径、`HINDSIGHT_BASE_URL` 和 `HINDSIGHT_BANK_ID=AMeng`，然后按上文运行 `python main.py`。需要单独检查或推进离线处理时，可以使用以下命令。
+完成[长期记忆部署](DEPLOYMENT.md#启用-dream-长期记忆)后，需要单独检查或推进离线处理时，可以使用以下命令。
 
 ```powershell
 python -m memory archive
