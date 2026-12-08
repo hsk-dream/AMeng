@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import validate_call
 
 from app_log import configure_logging, log_error
-from chat.commands import find_command
+from chat.commands import run_command
 from channels.outbound import (
     DeliveryChannel, OutboundChannel, OutboundChannels, OutboundText, Sender, SendResult,
 )
@@ -84,8 +84,10 @@ class ChatRuntime:
         channel: ChatChannel,
     ) -> list[str]:
         """已登记的纯文本命令直接返回回执，图文和普通文字交给阿梦生成回复。"""
-        if isinstance(query, str) and (command := find_command(query)) is not None:
-            return [await finish_in_flight(command(self.ameng, self.dream))]
+        if isinstance(query, str) and query.lstrip().startswith("/"):
+            receipt = await finish_in_flight(run_command(query, self.ameng, self.dream))
+            if receipt is not None:
+                return [receipt]
         return await finish_in_flight(asyncio.to_thread(self.ameng.chat, query, channel=channel))
 
     @asynccontextmanager
