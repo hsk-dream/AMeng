@@ -103,5 +103,5 @@ if __name__ == "__main__":
     from langchain_core.utils.function_calling import convert_to_openai_tool
     from rich import print as rprint
 
-    # 仅预览模型可见的工具参数，无需创建阿梦或打开资料库。
+    # 仅预览模型可见的工具参数，无需创建聊天助手实例或打开资料库。
     rprint(convert_to_openai_tool(create_reminder))

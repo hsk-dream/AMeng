@@ -9,8 +9,9 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from chat.context_budget import (
     compact_json, input_token_limit, message_record, message_tokens, summary_output_limit, text_tokens,
 )
-from chat.prompts import DREAM_SUMMARY_PROMPT
+from chat.prompts import DREAM_SUMMARY_PROMPT, conversation_participants_prompt
 from chat.state import ChatState
+from chat.user_profile import UserProfile
 
 
 _OUTBOUND_PREFIX = re.compile(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d\]\[(?:wechat|qq)\]: ")
@@ -27,7 +28,7 @@ class DreamSummary:
 
 
 def prepare_dream_summary(model, fixed: ChatState, live: ChatState,
-                          confirmed: Mapping[str, int], last_batch: int) -> DreamSummary | None:
+                          confirmed: Mapping[str, int], last_batch: int, *, profile: UserProfile) -> DreamSummary | None:
     """在回合锁外生成待提交的摘要计划，只覆盖固定快照中早于末批且已取得归档确认的完整回合。
 
     如果在线摘要已推进，就接续最新摘要。没有可压缩前缀时返回 None，实际写回由调用方负责。
@@ -45,7 +46,7 @@ def prepare_dream_summary(model, fixed: ChatState, live: ChatState,
     prefix = messages[:length]
     return DreamSummary(
         previous=previous, through=state.get("dream_through", ""),
-        message_ids=tuple(m.id for m in prefix), text=summarize_messages(model, prefix, previous),
+        message_ids=tuple(m.id for m in prefix), text=summarize_messages(model, prefix, previous, profile=profile),
     )
 
 
@@ -90,7 +91,8 @@ def confirmed_prefix_length(
 
 
 def summarize_messages(
-    model, messages: Sequence[BaseMessage], previous_summary: str = "", *, max_summary_tokens: int | None = None,
+    model, messages: Sequence[BaseMessage], previous_summary: str = "", *, profile: UserProfile,
+    max_summary_tokens: int | None = None,
 ) -> str:
     """按输入窗口分块调用模型，将已有摘要与后续消息滚动合并，返回最终的摘要文本。
 
@@ -114,7 +116,11 @@ def summarize_messages(
             record["image_ids"] = image_ids
         lines.append(compact_json(record))
     source = "\n".join(lines)
-    system = SystemMessage(DREAM_SUMMARY_PROMPT + f"\n尽量控制在 {max(1, output_limit // 2)} 个汉字以内。")
+    # 所有片段共用本次整理开始时的双方称呼，这部分也计入每个片段的输入预算。
+    participants = conversation_participants_prompt(profile.saved_fields())
+    system = SystemMessage(
+        f"{DREAM_SUMMARY_PROMPT}\n{participants}\n尽量控制在 {max(1, output_limit // 2)} 个汉字以内。"
+    )
     overhead = 3 + message_tokens(model, system)
     options = {"max_tokens": output_limit}
     if (getattr(model, "model_name", "") or "").startswith("deepseek-"):

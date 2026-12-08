@@ -1,10 +1,15 @@
 """根据当前阶段从环境读取配置，由命令入口负责加载 .env。"""
 
 import os
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from langgraph.store.sqlite import SqliteStore
+
 from chat.session import make_checkpoint_thread_id
+from chat.user_profile import UserProfile
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,17 @@ def load_sync_config(*, hindsight_target: tuple[str, str] | None = None) -> Sync
     server, bank = hindsight_target if hindsight_target is not None else load_hindsight_target()
     return SyncConfig(_archive_path(root), (root / os.getenv("AMENG_CHAT_EXPORT_DIR")).resolve(),
                       make_checkpoint_thread_id(os.getenv("USER")), server.strip().rstrip("/"), bank.strip())
+
+
+def load_offline_profile() -> UserProfile:
+    """离线上传没有在线助手实例，从当前用户的 SQLite 资料库只读加载一次。首次使用时允许资料尚未创建。"""
+    profile = UserProfile(user_id=os.environ["USER"])
+    if db_name := os.getenv("AMENG_MEMORY_DB_NAME"):
+        path = (Path(os.environ["AMENG_PROJECT_ROOT"]) / os.environ["AMENG_DB_DIR"] / db_name).resolve()
+        if path.is_file():
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+                profile.load_from_store(SqliteStore(db))
+    return profile
 
 
 def archive_location() -> tuple[Path, str]:

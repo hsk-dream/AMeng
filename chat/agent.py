@@ -17,7 +17,13 @@ from chat.checkpoints import ChatCheckpoints
 from chat.context_budget import InputBudget, estimate_input
 from chat.context_middleware import guard_dream_context
 from chat.images import attach_chat_images
-from chat.prompts import REMINDER_MESSAGE_PROMPT, build_system_prompt, render_system_prompt, with_dream_summary
+from chat.prompts import (
+    REMINDER_MESSAGE_PROMPT,
+    build_system_prompt,
+    conversation_participants_prompt,
+    render_system_prompt,
+    with_dream_summary,
+)
 from chat.reply_policy import ReplyPolicy
 from chat.session import make_checkpoint_thread_id
 from chat.state import ChatState
@@ -124,11 +130,14 @@ class AMeng:
             "text": text,
             "scheduled_at": scheduled_at.astimezone(timezone(timedelta(hours=8))).isoformat(),
             "overdue": overdue,
-            "profile": {key: profile[key] for key in ("preferred_name", "name", "preferences") if key in profile},
         }
+        # 姓名和称呼已在系统消息中说明。提醒模型只须额外知道本次事项和用户的回答偏好。
+        if "preferences" in profile:
+            payload["preferences"] = profile["preferences"]
         # 到点时只给文案生成设置较短的单次请求超时，异常由投递端降级为事项原文。
         reply = self.model.invoke([
-            ("system", REMINDER_MESSAGE_PROMPT), ("human", json.dumps(payload, ensure_ascii=False)),
+            ("system", REMINDER_MESSAGE_PROMPT.format(participants=conversation_participants_prompt(profile))),
+            ("human", json.dumps(payload, ensure_ascii=False)),
         ], timeout=15)
         content = reply.text.strip()
         if not content:
@@ -139,7 +148,7 @@ class AMeng:
         """由持有回合锁的调用方在平台确认发出后调用，将正文、确认时间和通道追加到共享历史。"""
         confirmed_at = datetime.now(timezone(timedelta(hours=8)))
         message = AIMessage(content=f"[{confirmed_at:%Y-%m-%d %H:%M}][{channel}]: {text}")
-        # 以最后一个节点追加阿梦已经发出的消息，即使上一轮中断也按已结束处理。
+        # 以最后一个节点追加助手已经发出的消息，即使上一轮中断也按已结束处理。
         self.agent.update_state(
             self._chat_config, {"messages": [message]}, as_node=f"{ReplyPolicy.__name__}.after_agent"
         )

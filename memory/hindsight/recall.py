@@ -6,7 +6,8 @@ import re
 from dataclasses import dataclass
 from itertools import chain
 
-from chat.prompts import MEMORY_REFLECT_PROMPT
+from chat.prompts import MEMORY_REFLECT_PROMPT, conversation_participants_prompt
+from chat.user_profile import UserProfile
 
 
 def _excerpt(text: str, limit: int) -> str:
@@ -19,8 +20,8 @@ def _excerpt(text: str, limit: int) -> str:
     return " ".join([excerpt + "…", *missing[:3]])
 
 
-async def _reflect(server_url: str, bank_id: str, query: str):
-    """向指定 Hindsight 服务的 bank 提交回忆问题，请求返回依据，结束时关闭客户端。"""
+async def _reflect(server_url: str, bank_id: str, query: str, participants: str):
+    """向 Hindsight 提交问题和对话双方的角色说明，用于辨认称呼并检索历史依据。"""
     from hindsight_client import Hindsight
 
     # 主聊天在线程中同步执行；客户端的创建、请求及关闭共用本次查询的事件循环。
@@ -28,7 +29,7 @@ async def _reflect(server_url: str, bank_id: str, query: str):
     try:
         return await client.areflect(
             bank_id=bank_id, query=query, include_facts=True, max_tokens=400,
-            context=MEMORY_REFLECT_PROMPT,
+            context=f"{MEMORY_REFLECT_PROMPT}\n{participants}",
         )
     finally:
         await client.aclose()
@@ -41,7 +42,7 @@ class HindsightMemory:
     server_url: str
     bank_id: str
 
-    def reflect(self, query: str) -> str:
+    def reflect(self, query: str, profile: UserProfile) -> str:
         """在同步聊天线程中执行回忆查询，供模型通过工具读取摘要和参考摘录。
 
         有依据时返回 JSON 字符串，最多附三条记忆或心智模型的摘录。
@@ -50,7 +51,8 @@ class HindsightMemory:
         if not self.server_url or not self.bank_id.strip():
             return "长期记忆服务尚未配置，暂时无法查询。"
         try:
-            result = asyncio.run(_reflect(self.server_url, self.bank_id, query))
+            participants = conversation_participants_prompt(profile.saved_fields())
+            result = asyncio.run(_reflect(self.server_url, self.bank_id, query, participants))
         except Exception:
             # 网络、超时及 SDK 服务错误都不能作为“没有记忆”的依据；异常正文可能包含请求数据。
             return "长期记忆服务暂时无法完成查询。"

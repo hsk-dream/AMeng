@@ -18,6 +18,7 @@ from app_log import log_error
 from chat.checkpoints import ChatCheckpoints
 from chat.runtime import ChatStopping, finish_in_flight
 from chat.summary import DreamSummary, prepare_dream_summary
+from chat.user_profile import UserProfile
 from .coverage import confirmed_for_checkpoint, confirmed_for_request, has_backlog
 from memory.hindsight.upload import DreamPaused
 from .pipeline import run_memory
@@ -83,7 +84,7 @@ class DreamService:
         confirmed, last_batch = confirmed_for_checkpoint(self.archive_path, self.thread_id, *self.hindsight_target,
                                                          protected_batch=protected_batch)
         fixed, live = self.checkpoints.summary_states(checkpoint_id)
-        return prepare_dream_summary(self.model, fixed, live, confirmed, last_batch)
+        return prepare_dream_summary(self.model, fixed, live, confirmed, last_batch, profile=self.profile)
 
     async def _flush_activity(self):
         """在工作线程保存最后来信回合的结束时间，写入期间又有来信时继续保存最新值。
@@ -118,8 +119,9 @@ class DreamService:
             log_error(self.logger, "记录 Dream 聊天边界失败", exc)
 
     @asynccontextmanager
-    async def running(self, *, checkpoints: ChatCheckpoints, model, turn):
-        """服务启动时后台续跑未完成工作；关停时唤醒轮询，等正在写本地数据的步骤退出。"""
+    async def running(self, *, checkpoints: ChatCheckpoints, model, turn, profile: UserProfile):
+        """绑定在线聊天共用的资料并续跑未完成的 Dream；关停时唤醒轮询并等待本地写入结束。"""
+        self.profile = profile
         self.checkpoints, self.model, self.turn = checkpoints, model, turn
         await asyncio.to_thread(self.progress.setup)
         stamp, self._day = self.progress.schedule()
@@ -282,7 +284,7 @@ class DreamService:
                 if self._stop.is_set():
                     return False
                 run = await run_memory(run_id=run_id, checkpoint_id=head, progress=self.progress,
-                                       hindsight_target=self.hindsight_target, stop=self._stop,
+                                       hindsight_target=self.hindsight_target, stop=self._stop, profile=self.profile,
                                        on_archive_finished=archive_finished if not ready.done() else None)
                 if run.command == "dream":
                     await self._summarize(run)
@@ -296,7 +298,7 @@ class DreamService:
                 head = self.progress.archived_checkpoint()
             if recovery or not processed_head:
                 run = await run_memory(checkpoint_id=head, progress=self.progress, hindsight_target=self.hindsight_target,
-                                       stop=self._stop, on_archive_finished=archive_finished)
+                                       stop=self._stop, on_archive_finished=archive_finished, profile=self.profile)
                 await self._summarize(run)
             return True
         except (ChatStopping, DreamPaused):

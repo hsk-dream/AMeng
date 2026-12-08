@@ -25,7 +25,7 @@ def make_web_search() -> TavilySearch:
             "query 应是明确的搜索问题或关键词。"
             "返回网页标题、来源链接和相关内容，可据此回答并引用来源。"
         ),
-        # 返回少量相关摘录和链接，让阿梦自行整理并引用来源。
+        # 返回少量相关摘录和链接，让助手整理并引用来源。
         max_results=3,
         topic="general",
         search_depth="basic",

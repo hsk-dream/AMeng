@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     reminders_path = db_dir / os.environ["AMENG_REMINDER_DB_NAME"]
     user_id = os.environ["USER"]
 
-    # Web、微信和已绑定的本人 QQ 私聊共用一个阿梦实例及同一份聊天历史。
+    # Web、微信和已绑定的本人 QQ 私聊共用一个助手实例及同一份聊天历史。
     with (
         SqliteSaver.from_conn_string(str(checkpoint_path)) as checkpointer,
         SqliteStore.from_conn_string(str(memory_path)) as store,
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # 先开放主动发送通道，退出时先等提醒的回执，再撤下通道。
         # Dream 最后退出，让仍在收尾的聊天可以等待本地归档完成。
         async with (
-            dream.running(checkpoints=ameng.checkpoints, model=ameng.model, turn=runtime.turn),
+            dream.running(checkpoints=ameng.checkpoints, model=ameng.model, turn=runtime.turn, profile=ameng.profile),
             open_channels(runtime),
             reminders.running(runtime),
         ):
@@ -113,7 +113,7 @@ async def chat(body: ChatRequest, request: Request) -> dict[str, list[str]]:
 
 @app.get("/api/profile", response_model=UserProfile, response_model_exclude_none=True)
 def get_profile(request: Request) -> dict[str, str | list[str]]:
-    """读取阿梦当前的内存资料，响应中省略尚未填写的字段。"""
+    """读取内存中当前用户的个人资料，响应中省略尚未填写的字段。"""
     runtime: ChatRuntime = request.app.state.runtime
     return runtime.ameng.get_user_profile()
 

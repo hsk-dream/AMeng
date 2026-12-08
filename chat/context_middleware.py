@@ -101,7 +101,8 @@ def guard_dream_context(request: ModelRequest, handler: Callable[[ModelRequest],
                                           use_all=rejected)
             if not cut:
                 return _notice("当前聊天窗口已满，较早的完整回合还没有足够的归档确认。请稍后再试，或把本轮内容分短一些。")
-        summary = summarize_messages(model, messages[:cut], previous, max_summary_tokens=min(target, room))
+        summary = summarize_messages(model, messages[:cut], previous, profile=request.runtime.context.profile,
+                                     max_summary_tokens=min(target, room))
         system = with_dream_summary(request.system_message, summary)
         if fixed + totals[-1] - totals[cut] + message_tokens(model, system) > limit:
             raise ValueError("生成的摘要与近期原文合计超出窗口")

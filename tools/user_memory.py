@@ -1,4 +1,4 @@
-"""聊天工具更新阿梦持有的用户资料，并将变更写入长期存储。"""
+"""聊天工具更新助手持有的用户资料，并将变更写入长期存储。"""
 
 from datetime import date
 from typing import Any
@@ -26,9 +26,9 @@ def update_user_profile(
 
     Args:
         name: 用户的姓名，例如“我叫张明”中的“张明”。
-        preferred_name: 用户希望阿梦使用的称呼，例如“以后叫我大梦”中的“大梦”。
+        preferred_name: 用户明确希望助手在聊天中使用的称呼。
         birthday: 用户确认的完整公历出生日期，按 YYYY-MM-DD 填写。
-        preferences: 用户对阿梦回答方式的偏好，保留仍适用的旧偏好并传入完整描述。
+        preferences: 用户对助手回答方式的偏好，保留仍适用的旧偏好并传入完整描述。
         interests: 明确的长期兴趣，每项一个名称。结合已有资料传入增删后的完整列表；
             用户明确要求清空兴趣或移除最后一项时传空列表。
         occupation: 用户确认的职业或学习身份，例如“小学教师”或“在读大学生”。
@@ -74,5 +74,5 @@ if __name__ == "__main__":
 
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
-    # 仅预览模型可见的工具参数，无需创建阿梦或打开资料库。
+    # 仅预览模型可见的工具参数，无需创建聊天助手实例或打开资料库。
     print(json.dumps(convert_to_openai_tool(update_user_profile), indent=2, ensure_ascii=False))

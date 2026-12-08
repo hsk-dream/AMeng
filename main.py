@@ -1,4 +1,4 @@
-"""从本机启动阿梦的 FastAPI 服务。"""
+"""从本机启动聊天助手的 FastAPI 服务。"""
 
 import uvicorn
 

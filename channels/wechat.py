@@ -85,7 +85,7 @@ async def send_owner_text(bot: WeChatBot, owner: str, text: str) -> None:
     try:
         await bot.send(owner, text)
     except NoContextError as exc:
-        raise NotSent("微信缺少本人会话上下文，请先从本人微信给阿梦发一条消息。") from exc
+        raise NotSent("微信缺少本人会话上下文，请先从本人微信给助手发一条消息。") from exc
     except (ClientConnectorError, ConnectionTimeoutError) as exc:
         # 建立连接失败时还没有提交消息，可以改投；读取响应超时由上层标为未知。
         raise NotSent("未能连接微信，消息尚未发送。") from exc

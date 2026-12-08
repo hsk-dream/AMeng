@@ -72,7 +72,7 @@ def _stage(progress, run, name):
         logger.info("Dream %s 完成 %s，处理数量 %s", run.id, name, count)
 
 
-async def _run_steps(progress, run, *, choose_latest, requested_head, target, notify, stop):
+async def _run_steps(progress, run, *, choose_latest, requested_head, target, notify, stop, profile):
     """按顺序归档、切片、上传。独立命令只走自己的阶段，成功的旧阶段复用原进度。"""
     if run.command in ("dream", "archive"):
         committed = False
@@ -99,13 +99,13 @@ async def _run_steps(progress, run, *, choose_latest, requested_head, target, no
             if step is not None:
                 if stop is not None and stop.is_set():
                     raise DreamPaused()
-                await upload_chunks(load_sync_config(hindsight_target=target), run.id, step, stop=stop)
+                await upload_chunks(load_sync_config(hindsight_target=target), run.id, step, profile=profile, stop=stop)
     return progress.finish(run.id)
 
 
 async def run_memory(command="dream", *, checkpoint_id=None, run_id=None, progress=None,
-                     hindsight_target=None, on_archive_finished=None, stop=None):
-    """运行三步或一个离线命令；重启可指定运行编号。返回实际处理的快照和受保护末批。"""
+                     hindsight_target=None, on_archive_finished=None, stop=None, profile=None):
+    """运行三步或一个离线命令，返回快照和受保护末批。在线使用共享资料，离线路径在上传时读取资料。"""
     choose_latest = progress is None or run_id is not None
     progress = progress or DreamProgress(*archive_location())
     progress.path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,6 +124,6 @@ async def run_memory(command="dream", *, checkpoint_id=None, run_id=None, progre
                 on_archive_finished(bool(checkpoint_id and run.protected_batch is not None))
             return run
         return await _run_steps(progress, run, choose_latest=choose_latest, requested_head=checkpoint_id,
-                                target=hindsight_target, notify=on_archive_finished, stop=stop)
+                                target=hindsight_target, notify=on_archive_finished, stop=stop, profile=profile)
     finally:
         lock.release()

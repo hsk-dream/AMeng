@@ -20,4 +20,4 @@ def reflect_memory(query: str, runtime: ToolRuntime[Any]) -> str:
     memory = runtime.context.long_term_memory
     if memory is None:
         return "长期记忆服务尚未配置，暂时无法查询。"
-    return memory.reflect(query)
+    return memory.reflect(query, runtime.context.profile)

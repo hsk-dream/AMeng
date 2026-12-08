@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
 from chat.context_budget import dialogue_input_budget, is_context_overflow, message_tokens
-from chat.prompts import DECISION_PROMPT
+from chat.prompts import DECISION_PROMPT, conversation_participants_prompt
 from chat.state import ChatState, ReplyMode
 
 logger = logging.getLogger("ameng.policy")
@@ -31,7 +31,7 @@ def recent_dialogue(messages, limit: int) -> list[dict[str, str]]:
         if isinstance(message, HumanMessage):
             speaker = "用户"
         elif isinstance(message, AIMessage) and not message.tool_calls:
-            speaker = "阿梦"
+            speaker = "AI"
         else:
             continue
 
@@ -104,7 +104,8 @@ class ReplyPolicy(AgentMiddleware):
 
         # 结合当前来信和近期的对话判断语境，例如双方是否已经道别。
         history = recent_dialogue(state["messages"], limit=8)
-        system = SystemMessage(DECISION_PROMPT)
+        participants = conversation_participants_prompt(runtime.context.profile.saved_fields())
+        system = SystemMessage(DECISION_PROMPT.format(participants=participants))
         budget = dialogue_input_budget(self.model, system, [TurnDecision])
         decision = None
         previous = None

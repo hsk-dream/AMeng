@@ -47,7 +47,7 @@ async def finish_in_flight[T](operation: Coroutine[Any, Any, T]) -> T:
 
 class ChatRuntime:
     def __init__(self, ameng: AMeng, *, dream: DreamService | None = None):
-        """把各通道接到同一个阿梦实例，共用回合锁和主动发送通道。传入 dream 时向它报告回合进度。"""
+        """把各通道接到同一个助手实例，共用回合锁和主动发送通道。传入 dream 时向它报告回合进度。"""
         self.ameng = ameng
         self.dream = dream
         self._closing = False
@@ -63,7 +63,7 @@ class ChatRuntime:
         """
         async with self._turn_lock:
             if self._closing:
-                raise ChatStopping("阿梦正在关闭")
+                raise ChatStopping("聊天服务正在关闭")
             if self.dream and inbound:
                 # 微信和 QQ 的图片下载也在用户回合内，夜间检查应从进入这个块起避让。
                 self.dream.inbound_active = True
@@ -83,7 +83,7 @@ class ChatRuntime:
         *,
         channel: ChatChannel,
     ) -> list[str]:
-        """已登记的纯文本命令直接返回回执，图文和普通文字交给阿梦生成回复。"""
+        """已登记的纯文本命令直接返回回执，图文和普通文字交给助手生成回复。"""
         if isinstance(query, str) and query.lstrip().startswith("/"):
             receipt = await finish_in_flight(run_command(query, self.ameng, self.dream))
             if receipt is not None:

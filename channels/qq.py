@@ -141,7 +141,7 @@ async def qq_messages(
     session: tuple[str | None, int | None] = (None, None)
 
     def set_session(session_id: str | None, sequence: int | None) -> None:
-        # QQ 用会话 ID 和最后收到的序号恢复本次网关连接，与阿梦的聊天历史无关。
+        # QQ 用会话 ID 和最后收到的序号恢复本次网关连接，与用户的聊天历史无关。
         nonlocal session
         session = (session_id, sequence)
 

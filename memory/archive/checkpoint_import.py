@@ -51,7 +51,7 @@ def load_tail_batch(conn, checkpoint_thread_id, serde):
 
     previous_time = datetime.fromisoformat(last["sent_at"]) if last["sent_at"] else None
     participants = set()
-    # 人类消息直接判断类型；AI 需读原始字段，不能把工具调用当作阿梦的回复。
+    # 人类消息直接判断类型；AI 需读原始字段，不能把工具调用当作助手的回复。
     # 游标逐条读取，确认双方都存在后即可停止，不把末批所有载荷一次加载到内存。
     for row in conn.execute("""
         SELECT seq, message_type, text_content

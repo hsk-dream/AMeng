@@ -1,6 +1,6 @@
 # 部署 Hindsight 长期记忆服务
 
-阿梦通过本机 HTTP 连接 Hindsight。可选择 [Windows 原生安装](#windows-原生安装)或 [Docker Desktop](#docker-desktop)。两条路线均使用 API 端口 `8888` 和管理页面端口 `9999`，在同一台机器上选一条运行。阿梦的 Web 聊天入口在 `8000`。[阿梦部署指南](../DEPLOYMENT.md)
+聊天服务通过本机 HTTP 连接 Hindsight。可选择 [Windows 原生安装](#windows-原生安装)或 [Docker Desktop](#docker-desktop)。两条路线均使用 API 端口 `8888` 和管理页面端口 `9999`，在同一台机器上选一条运行。Web 聊天入口在 `8000`。[AMeng 部署指南](../DEPLOYMENT.md)
 
 ## 准备服务端配置
 
@@ -15,7 +15,7 @@ notepad .\hindsight\.env
 
 | 文件 | 谁读取 | 主要内容 |
 | --- | --- | --- |
-| 根目录 `.env` | 阿梦 | `HINDSIGHT_BASE_URL=http://localhost:8888` 和 `HINDSIGHT_BANK_ID=AMeng`。Dream 上传和聊天回忆使用同一个库。 |
+| 根目录 `.env` | 聊天服务 | `HINDSIGHT_BASE_URL=http://localhost:8888` 和 `HINDSIGHT_BANK_ID=AMeng`。Dream 上传和聊天回忆使用同一个库。 |
 | `hindsight/.env` | Hindsight 原生进程或 Docker 容器 | 模型供应商、密钥、本地向量与重排模型路径、worker ID。使用每行 `KEY=value` 的格式。 |
 
 已有安装请在 `hindsight/.env` 中更新以下两项。原生启动脚本会切换到 `hindsight/`，因此项目可以放在任意盘符。Docker 启动脚本会把路径转换为容器内的 `/models/embeddings` 和 `/models/reranker`。
@@ -53,7 +53,7 @@ $env:HF_HUB_DISABLE_XET = "1"
 
 ### 安装和启动 API
 
-以下步骤使用 Windows x64、Python 3.12 和 Hindsight API 1.3.0。从项目根目录打开 PowerShell，在阿梦的 Conda 环境中安装一次服务端，随后运行[原生启动脚本](start-native.ps1)。
+以下步骤使用 Windows x64、Python 3.12 和 Hindsight API 1.3.0。从项目根目录打开 PowerShell，在项目的 Conda 环境中安装一次服务端，随后运行[原生启动脚本](start-native.ps1)。
 
 ```powershell
 conda activate py312ameng
@@ -104,7 +104,7 @@ docker rm ameng-hindsight-demo
 | 2 | `POST /v1/default/banks/{bank_id}/memories` | `{"items":[{"content":"阿卓把蓝色温度计放进了标着青竹的抽屉。"}],"async":false}` | 等待提取完成，响应应有 `success: true`。 |
 | 3 | `POST /v1/default/banks/{bank_id}/reflect` | `{"query":"阿卓把蓝色温度计放在哪个抽屉？"}` | 响应的 `text` 中应能答出“青竹”。 |
 
-健康检查成功、写入或查询报模型连接错误时，查 **Hindsight** 终端或容器日志，核对 `hindsight/.env` 中的密钥、供应商、模型权限和网络。阿梦在第一次有切片要上传时会创建正式的 `AMeng` 库；联调入口见[在阿梦中运行 Dream](../DEPLOYMENT.md#启用-dream-长期记忆)。
+健康检查成功、写入或查询报模型连接错误时，查 **Hindsight** 终端或容器日志，核对 `hindsight/.env` 中的密钥、供应商、模型权限和网络。聊天服务在第一次有切片要上传时会创建正式的 `AMeng` 库；联调入口见[在聊天中运行 Dream](../DEPLOYMENT.md#启用-dream-长期记忆)。
 
 ## 数据位置与备份
 
@@ -113,4 +113,4 @@ docker rm ameng-hindsight-demo
 | 提取后的记忆 | 默认嵌入式 PostgreSQL 实例名为 `hindsight`，默认数据目录为 `%USERPROFILE%\.pg0\instances\hindsight\data\`。使用自定义 pg0 目录或外部 PostgreSQL 时以其实际目录为准。 | 命名卷 `ameng-hindsight-demo-data` 挂到容器的 `/home/hindsight/.pg0`，可在 Docker Desktop 的 **Volumes** 中查看。 |
 | 本地模型文件 | `hindsight/model/hindsight-models/`。 | 同一项目目录只读挂载到 `/models`，重建容器后仍可复用。 |
 
-备份提取后的记忆时，原生部署可在 `hindsight/` 中运行 `hindsight-admin backup` 并指定一个新的 ZIP 输出路径；Docker 可在结束在途任务、停止容器后从 Docker Desktop 导出命名卷。两种部署各自维护 PostgreSQL；即使地址和 bank ID 相同，切换部署也需要单独迁移已有记忆。保留原库备份和阿梦的归档数据，已登记为上传完成的切片不会仅因换成空库自动重传。模型权重可按需重新下载。[pg0 数据目录](https://github.com/hindsightai/pg0#how-it-works) · [阿梦数据备份](../DEPLOYMENT.md#停止重启和备份)
+备份提取后的记忆时，原生部署可在 `hindsight/` 中运行 `hindsight-admin backup` 并指定一个新的 ZIP 输出路径；Docker 可在结束在途任务、停止容器后从 Docker Desktop 导出命名卷。两种部署各自维护 PostgreSQL；即使地址和 bank ID 相同，切换部署也需要单独迁移已有记忆。保留原库备份和本地聊天归档数据，已登记为上传完成的切片不会仅因换成空库自动重传。模型权重可按需重新下载。[pg0 数据目录](https://github.com/hindsightai/pg0#how-it-works) · [聊天服务数据备份](../DEPLOYMENT.md#停止重启和备份)
