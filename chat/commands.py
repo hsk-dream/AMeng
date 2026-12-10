@@ -120,9 +120,9 @@ async def _profile(ameng, _dream) -> str:
     if not profile:
         return "暂无已保存的个人资料。"
     lines = []
-    for field, label in (("name", "姓名"), ("preferred_name", "希望的称呼"), ("birthday", "公历生日"),
+    for field, label in (("name", "姓名"), ("preferred_name", "希望的称呼"), ("gender", "性别"), ("birthday", "公历生日"),
                          ("occupation", "职业或学习身份"), ("home_city", "常住城市"),
-                         ("interests", "长期兴趣"), ("preferences", "回答偏好")):
+                         ("interests", "长期兴趣"), ("preferences", "长期对话偏好")):
         if field in profile:
             value = profile[field]
             # 聊天气泡中将兴趣排成一行，Web 接口仍提供原始列表。

@@ -13,6 +13,7 @@ def update_user_profile(
     runtime: ToolRuntime[Any],
     name: str | None = None,
     preferred_name: str | None = None,
+    gender: str | None = None,
     birthday: str | None = None,
     preferences: str | None = None,
     interests: list[str] | None = None,
@@ -27,15 +28,17 @@ def update_user_profile(
     Args:
         name: 用户的姓名，例如“我叫张明”中的“张明”。
         preferred_name: 用户明确希望助手在聊天中使用的称呼。
+        gender: 按用户对本人性别的明确表述填写，不从姓名、称呼或头像推断。
         birthday: 用户确认的完整公历出生日期，按 YYYY-MM-DD 填写。
-        preferences: 用户对助手回答方式的偏好，保留仍适用的旧偏好并传入完整描述。
+        preferences: 用户明确希望今后沿用的对话偏好。增改时传入合并后的完整描述，保留仍适用的约定和条件。
+            “倾诉时先听，等我问再给建议”需保留“倾诉时”这一条件。“这次简单说”等临时要求省略此参数。
         interests: 明确的长期兴趣，每项一个名称。结合已有资料传入增删后的完整列表；
             用户明确要求清空兴趣或移除最后一项时传空列表。
         occupation: 用户确认的职业或学习身份，例如“小学教师”或“在读大学生”。
         home_city: 用户明确给出的常住城市。旅行目的地和临时所在城市不能据此更新常住地。
     """
-    supplied = dict(name=name, preferred_name=preferred_name, birthday=birthday, preferences=preferences,
-                    occupation=occupation, home_city=home_city)
+    supplied = dict(name=name, preferred_name=preferred_name, gender=gender, birthday=birthday,
+                    preferences=preferences, occupation=occupation, home_city=home_city)
     changes: dict[str, str | date | list[str] | None] = {
         field: value.strip() for field, value in supplied.items() if value is not None
     }

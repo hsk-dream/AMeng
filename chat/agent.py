@@ -132,7 +132,7 @@ class AMeng:
             "scheduled_at": scheduled_at.astimezone(timezone(timedelta(hours=8))).isoformat(),
             "overdue": overdue,
         }
-        # 姓名和称呼已在系统消息中说明。提醒模型只须额外知道本次事项和用户的回答偏好。
+        # 姓名和称呼已在系统消息中说明，模型从长期对话偏好中选取适用于本次提醒的约定。
         if "preferences" in profile:
             payload["preferences"] = profile["preferences"]
         # 到点时只给文案生成设置较短的单次请求超时，异常由投递端降级为事项原文。

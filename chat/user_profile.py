@@ -2,7 +2,7 @@ from datetime import date
 from threading import Lock
 
 from langgraph.store.base import BaseStore
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 
 class UserProfile(BaseModel):
@@ -14,8 +14,9 @@ class UserProfile(BaseModel):
     user_id: str
     name: str | None = None
     preferred_name: str | None = None
+    gender: str | None = Field(default=None, description="用户对本人性别的表述")
     birthday: date | None = None
-    preferences: str | None = None
+    preferences: str | None = Field(default=None, description="用户希望助手在今后对话中遵循的偏好及其适用条件")
     interests: list[str] | None = None
     occupation: str | None = None
     home_city: str | None = None
